@@ -76,6 +76,12 @@ public partial class OmniWindow : Window
         AddModule("input", new InputUi.InputModule(input, startHidden), NavInput, DotInput);
 
         _timer.Tick += (_, _) => Refresh();
+        // свёрнутому в трей окну хватает редкого обновления подсказки; об изменениях сообщают сами модули
+        IsVisibleChanged += (_, _) =>
+        {
+            _timer.Interval = TimeSpan.FromSeconds(IsVisible ? 1 : 5);
+            if (IsVisible && _inited) Refresh();
+        };
         s.SaveFailed += err =>
         {
             AppendLog("OmniTether", $"[{DateTime.Now:HH:mm:ss}] Настройки не сохранились: {err}");
@@ -158,6 +164,7 @@ public partial class OmniWindow : Window
         LoadLinkSettings();
         ApplyModuleVisibility();
         Refresh();
+        if (!IsVisible) _timer.Interval = TimeSpan.FromSeconds(5);
         _timer.Start();
     }
 
@@ -619,8 +626,9 @@ public partial class OmniWindow : Window
         TxtStartStop.Text = running > 0 ? "Остановить" : "Запустить";
         IcoStartStop.Text = running > 0 ? "" : "";
         BtnStartStop.Style = (Style)FindResource(running > 0 ? "Btn" : "BtnPrimary");
-        var ips = CamTether.Server.Net.NetUtil.LocalAddresses();
-        TxtAddr.Text = running > 0 ? string.Join("\n", ips.Take(2).Select(ip => $"{ip}:{_s.Port}")) : "Телефоны не смогут подключиться";
+        // перебор сетевых адаптеров небыстрый, а адрес виден только в открытом окне
+        if (running == 0) TxtAddr.Text = "Телефоны не смогут подключиться";
+        else if (IsVisible) TxtAddr.Text = string.Join("\n", CamTether.Server.Net.NetUtil.LocalAddresses().Take(2).Select(ip => $"{ip}:{_s.Port}"));
 
         var links = enabled.Where(x => x.M.Running).SelectMany(x => x.M.Links()).ToList();
         foreach (var x in _mods)

@@ -33,7 +33,7 @@ jobs:
       - name: Самопроверка
         run: dotnet run --project pc\OmniTether.Tests -c Release -- --no-audio
       - name: Готовый exe
-        run: dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -p:EnableCompressionInSingleFile=true -o out
+        run: dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -o out
       - uses: actions/upload-artifact@v7
         with:
           name: OmniTether-exe

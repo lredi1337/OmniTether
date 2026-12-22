@@ -39,6 +39,13 @@ public partial class SoundModule : UserControl, OmniTether.IModule
         _server.ApprovalRequested += r => Dispatcher.BeginInvoke(() => ShowApproval(r));
 
         _timer.Tick += (_, _) => Tick();
+        // уровни и карточки нужны только на экране: свёрнутая программа не тратит на них процессор
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible || !_inited || _cleaned) { _timer.Stop(); return; }
+            RefreshAll();
+            _timer.Start();
+        };
         _adbTimer.Tick += (_, _) => AutoAdbTick();
         ApplyTexts();
     }
@@ -111,7 +118,7 @@ public partial class SoundModule : UserControl, OmniTether.IModule
         LoadSettingsToUi();
         StartServer(quiet: _startHidden);
         RefreshAll();
-        _timer.Start();
+        if (IsVisible) _timer.Start();
     }
 
     /// <summary>Выход из программы или из Windows: вернуть звук и устройство вывода.</summary>
