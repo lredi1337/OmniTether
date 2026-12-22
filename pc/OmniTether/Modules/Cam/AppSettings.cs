@@ -162,6 +162,9 @@ public sealed class AppSettings
         return d;
     }
 
+    /// <summary>Настройки не записались на диск (текст ошибки). Может прийти из любого потока.</summary>
+    public event Action<string>? SaveFailed;
+
     public void Save()
     {
         if (NoSave) return;
@@ -178,7 +181,7 @@ public sealed class AppSettings
                 }
                 File.Move(tmp, FilePath, true);
             }
-            catch { }
+            catch (Exception ex) { SaveFailed?.Invoke(ex.Message); }
         }
     }
 

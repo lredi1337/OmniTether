@@ -208,7 +208,7 @@ CT_API int ctd_decode(void* h, const uint8_t* data, int len, long long pts100ns,
     if (FAILED(MFCreateSample(&s))) return -1;
     if (FAILED(MFCreateMemoryBuffer((DWORD)len, &b))) { s->Release(); return -1; }
     BYTE* p = nullptr;
-    b->Lock(&p, nullptr, nullptr);
+    if (FAILED(b->Lock(&p, nullptr, nullptr))) { b->Release(); s->Release(); return -1; }
     memcpy(p, data, len);
     b->Unlock();
     b->SetCurrentLength((DWORD)len);

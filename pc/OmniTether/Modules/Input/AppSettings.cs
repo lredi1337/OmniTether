@@ -22,8 +22,11 @@ public sealed class AppSettings
 
     /// <summary>Новое устройство подключается только после подтверждения на ПК (или по QR-коду).</summary>
     public bool RequireApproval { get; set; } = true;
-    /// <summary>Секрет в QR-коде: телефон, отсканировавший его, сразу становится доверенным.</summary>
-    public string PairKey { get; set; } = NewSecret(12);
+    /// <summary>
+    /// Секрет в QR-коде: телефон, отсканировавший его, сразу становится доверенным. Одноразовый и только в памяти:
+    /// новый при каждом показе QR (<see cref="BeginPairing"/>), в файл не пишется.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string PairKey { get; set; } = NewSecret(12);
     public List<TrustedDevice> Trusted { get; set; } = new();
 
     public bool StartWithWindows { get; set; }
@@ -34,11 +37,49 @@ public sealed class AppSettings
     [System.Text.Json.Serialization.JsonIgnore] public bool NoSave { get; set; }
 
     /// <summary>
-    /// Ключ из QR-кода принимается только 10 минут после показа кода: сфотографированный
-    /// или подсмотренный QR потом не открывает доступ.
+    /// Ключ из QR-кода одноразовый: новый при каждом показе QR, действует 10 минут (и минуту после закрытия окна
+    /// с кодом) и сгорает после первого сопряжения. Сфотографированный или подсмотренный QR потом не открывает доступ.
     /// </summary>
-    [System.Text.Json.Serialization.JsonIgnore] public long PairKeyValidUntil { get; set; }
-    public void OpenPairWindow(TimeSpan forHow) => PairKeyValidUntil = Environment.TickCount64 + (long)forHow.TotalMilliseconds;
+    long _pairValidUntil;
+
+    /// <summary>Новый ключ для QR-кода и окно сопряжения на <paramref name="forHow"/>. Прежний ключ перестаёт действовать.</summary>
+    public string BeginPairing(TimeSpan forHow)
+    {
+        lock (_lock)
+        {
+            PairKey = NewSecret(12);
+            _pairValidUntil = Environment.TickCount64 + (long)forHow.TotalMilliseconds;
+            return PairKey;
+        }
+    }
+
+    /// <summary>Окно с QR-кодом закрыто: ключ действует ещё не дольше <paramref name="grace"/> (телефон мог не успеть подключиться).</summary>
+    public void ShortenPairing(TimeSpan grace)
+    {
+        lock (_lock) _pairValidUntil = Math.Min(_pairValidUntil, Environment.TickCount64 + (long)grace.TotalMilliseconds);
+    }
+
+    /// <summary>Закрыть окно сопряжения и сменить ключ: старые QR-коды больше не действуют.</summary>
+    public void RevokePairKey()
+    {
+        lock (_lock) { PairKey = NewSecret(12); _pairValidUntil = 0; }
+    }
+
+    /// <summary>
+    /// Сопряжение по ключу <paramref name="key"/> прошло: ключ сгорает (второй телефон по тому же QR не войдёт).
+    /// false — ключ уже использован или окно закрылось, пока шла проверка: сопряжение не засчитывается.
+    /// </summary>
+    public bool ConsumePairKey(string key)
+    {
+        lock (_lock)
+        {
+            if (Environment.TickCount64 > _pairValidUntil || !CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(PairKey), System.Text.Encoding.UTF8.GetBytes(key))) return false;
+            PairKey = NewSecret(12);
+            _pairValidUntil = 0;
+            return true;
+        }
+    }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string EffectiveName => string.IsNullOrWhiteSpace(ServerName) ? Environment.MachineName : ServerName!;
@@ -77,6 +118,9 @@ public sealed class AppSettings
         return d;
     }
 
+    /// <summary>Настройки не записались на диск (текст ошибки). Может прийти из любого потока.</summary>
+    public event Action<string>? SaveFailed;
+
     public void Save()
     {
         if (NoSave) return;
@@ -93,7 +137,7 @@ public sealed class AppSettings
                 }
                 File.Move(tmp, FilePath, true);
             }
-            catch { }
+            catch (Exception ex) { SaveFailed?.Invoke(ex.Message); }
         }
     }
 
@@ -112,11 +156,10 @@ public sealed class AppSettings
     /// <summary>Ключ из QR-кода, если окно сопряжения открыто (иначе null). В протоколе v2 сам ключ не передаётся — из него выводятся ключи сессии.</summary>
     public string? OpenPairKey()
     {
-        if (Environment.TickCount64 > PairKeyValidUntil) return null;
-        lock (_lock) return PairKey;
+        lock (_lock) return Environment.TickCount64 > _pairValidUntil ? null : PairKey;
     }
 
-    public bool IsPairWindowOpen => Environment.TickCount64 <= PairKeyValidUntil;
+    public bool IsPairWindowOpen { get { lock (_lock) return Environment.TickCount64 <= _pairValidUntil; } }
 
     /// <summary>Токен доверенного устройства (секрет для входа по запросу-ответу) или null.</summary>
     public string? TokenOf(string id)

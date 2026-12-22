@@ -366,7 +366,8 @@ public sealed class ClientSession
         _ = Task.Run(async () =>
         {
             bool ok = false;
-            try { ok = await _server.Approve(this); } catch { }
+            try { ok = await _server.Approve(this); }
+            catch (Exception ex) { _server.LogMsg($"{DeviceName}: не удалось спросить разрешение — {ex.Message}"); }
             Pending = false;
             _server.EndPending(this, ok);
             if (_closed.IsCancellationRequested) return;

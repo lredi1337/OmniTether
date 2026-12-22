@@ -121,8 +121,7 @@ public partial class InputModule : UserControl, OmniTether.IModule
 
     void BtnNewKey_Click(object sender, RoutedEventArgs e)
     {
-        _s.PairKey = AppSettings.NewSecret(12);
-        _s.Save();
+        _s.RevokePairKey();
         Dialog.Show(Host, "Ключ сменён. Старые QR-коды больше не подключают телефоны без подтверждения. Уже доверенные телефоны продолжат работать.");
     }
 
@@ -213,10 +212,13 @@ public partial class InputModule : UserControl, OmniTether.IModule
 
     void ShowQr()
     {
-        var uris = NetUtil.LocalAddresses().Select(a => $"mousetether://{a}:{_s.Port}?k={_s.PairKey}").ToList();
-        if (uris.Count == 0) { Dialog.Show(Host, "Не найдено ни одного сетевого адреса. Подключите компьютер к Wi-Fi или кабелем к роутеру.", DialogKind.Warning); return; }
-        _s.OpenPairWindow(TimeSpan.FromMinutes(10));
-        new QrWindow(uris) { Owner = Host }.ShowDialog();
+        var addrs = NetUtil.LocalAddresses();
+        if (addrs.Count == 0) { Dialog.Show(Host, "Не найдено ни одного сетевого адреса. Подключите компьютер к Wi-Fi или кабелем к роутеру.", DialogKind.Warning); return; }
+        // каждый показ — новый одноразовый ключ: прежние (в том числе сфотографированные) QR-коды больше не действуют
+        string key = _s.BeginPairing(TimeSpan.FromMinutes(10));
+        var uris = addrs.Select(a => $"mousetether://{a}:{_s.Port}?k={key}").ToList();
+        try { new QrWindow(uris) { Owner = Host }.ShowDialog(); }
+        finally { _s.ShortenPairing(TimeSpan.FromMinutes(1)); } // окно закрыто — минута, чтобы телефон успел подключиться
     }
 
     void BtnFirewall_Click(object sender, RoutedEventArgs e) => FirewallDialog(true);

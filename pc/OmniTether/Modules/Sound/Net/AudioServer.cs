@@ -251,7 +251,9 @@ public sealed class AudioServer : IDisposable
             s.Params = p;
             if (p.IsSpeaker)
             {
-                s.Sender = new AudioSender(p, s.Id, s.SendAudio);
+                var sender = new AudioSender(p, s.Id, s.SendAudio);
+                sender.Failed += msg => LogMsg($"{s.DeviceName}: звук не кодируется — {msg}");
+                s.Sender = sender;
                 _speakers = _sessions.Where(x => x.Sender != null).ToArray();
                 UpdateLoopbackLocked();
                 LogMsg($"{s.DeviceName}: динамик, {Describe(p)}");

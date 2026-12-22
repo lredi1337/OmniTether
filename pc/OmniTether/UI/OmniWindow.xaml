@@ -189,6 +189,13 @@
                             <TextBlock Style="{StaticResource H2}" Margin="0,0,0,10" Text="Общие"/>
                             <CheckBox x:Name="ChkAutostart" Style="{StaticResource Switch}" Click="ChkAutostart_Click"><TextBlock TextWrapping="Wrap" Margin="0,0,12,0" Text="Запускать вместе с Windows (свёрнуто в трей)"/></CheckBox>
                             <CheckBox x:Name="ChkTray" Style="{StaticResource Switch}" Click="ChkTray_Click"><TextBlock TextWrapping="Wrap" Margin="0,0,12,0" Text="Сворачивать и закрывать в трей"/></CheckBox>
+                            <DockPanel Margin="0,12,0,0">
+                                <Button x:Name="BtnUpdate" DockPanel.Dock="Right" Style="{StaticResource Btn}" Margin="8,0,0,0" Click="BtnUpdate_Click" Content="Проверить"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Обновления"/>
+                                    <TextBlock x:Name="TxtUpdate" Style="{StaticResource Dim}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Проверка на GitHub, только по нажатию"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 

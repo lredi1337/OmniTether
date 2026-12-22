@@ -65,9 +65,15 @@ public partial class OmniWindow : Window
         _link.ChannelOpened = ch => ModuleOf(ch.Name)!.M.Attach(ch);
         _adbTimer.Tick += (_, _) => AutoAdbTick();
 
-        AddModule("sound", new SoundUi.SoundModule(SoundTether.Server.AppSettings.Load(), startHidden), NavSound, DotSound);
-        AddModule("cam", new CamUi.CamModule(CamTether.Server.AppSettings.Load(), startHidden), NavCam, DotCam);
-        AddModule("input", new InputUi.InputModule(MouseTether.Server.AppSettings.Load(), startHidden), NavInput, DotInput);
+        var sound = SoundTether.Server.AppSettings.Load();
+        var cam = CamTether.Server.AppSettings.Load();
+        var input = MouseTether.Server.AppSettings.Load();
+        sound.SaveFailed += err => ModuleSaveFailed("Звук", err);
+        cam.SaveFailed += err => ModuleSaveFailed("Камера", err);
+        input.SaveFailed += err => ModuleSaveFailed("Мышь и клавиатура", err);
+        AddModule("sound", new SoundUi.SoundModule(sound, startHidden), NavSound, DotSound);
+        AddModule("cam", new CamUi.CamModule(cam, startHidden), NavCam, DotCam);
+        AddModule("input", new InputUi.InputModule(input, startHidden), NavInput, DotInput);
 
         _timer.Tick += (_, _) => Refresh();
         s.SaveFailed += err =>
@@ -462,6 +468,32 @@ public partial class OmniWindow : Window
     }
 
     void ChkTray_Click(object sender, RoutedEventArgs e) { _s.MinimizeToTray = ChkTray.IsChecked == true; _s.Save(); }
+
+    void ModuleSaveFailed(string module, string err) => AppendLog(module, $"[{DateTime.Now:HH:mm:ss}] Настройки не сохранились: {err}");
+
+    /// <summary>Только по нажатию: сама программа в интернет не обращается.</summary>
+    async void BtnUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        BtnUpdate.IsEnabled = false;
+        TxtUpdate.Text = "Проверяем…";
+        try
+        {
+            var latest = await UpdateCheck.LatestAsync();
+            if (UpdateCheck.IsNewer(latest, typeof(OmniWindow).Assembly.GetName().Version))
+            {
+                TxtUpdate.Text = $"Вышла версия {latest}.";
+                if (Dialog.Ask(this, $"Вышла версия {latest}. Открыть страницу загрузки?", "Открыть", "Позже"))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdateCheck.PageUrl) { UseShellExecute = true });
+            }
+            else TxtUpdate.Text = "У вас последняя версия.";
+        }
+        catch (Exception ex)
+        {
+            TxtUpdate.Text = "Не удалось проверить. Посмотрите, есть ли интернет.";
+            AppendLog("OmniTether", $"[{DateTime.Now:HH:mm:ss}] Проверка обновлений: {ex.Message}");
+        }
+        finally { BtnUpdate.IsEnabled = true; }
+    }
 
     void BtnClearLog_Click(object sender, RoutedEventArgs e) => TbLog.Clear();
 
