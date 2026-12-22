@@ -1,0 +1,29 @@
+#pragma code_page(65001)
+
+1 ICON "app.ico"
+2 ICON "idle.ico"
+1 24 "app.manifest"
+
+// числа и строки версии задаёт build.rs по Cargo.toml
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS 0x40004
+FILETYPE 1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "041904B0"
+        {
+            VALUE "FileDescription", "OmniTether"
+            VALUE "ProductName", "OmniTether"
+            VALUE "OriginalFilename", "OmniTether.exe"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "ProductVersion", VERSION_TEXT
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x419, 1200
+    }
+}

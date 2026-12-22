@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Совместимость с ПК: те же векторы проверяет pc/OmniTether.Tests. Расхождение — телефон и ПК не договорятся. */
+/** Совместимость с ПК: те же векторы проверяет rust/src/crypto.rs. Расхождение — телефон и ПК не договорятся. */
 class LinkCryptoTest {
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     private val seqKey = ByteArray(32) { it.toByte() }

@@ -36,7 +36,7 @@ body:
     attributes:
       label: Версия OmniTether
       description: Написана внизу слева в окне на компьютере.
-      placeholder: 0.4.0
+      placeholder: 0.5.0
     validations:
       required: true
   - type: dropdown

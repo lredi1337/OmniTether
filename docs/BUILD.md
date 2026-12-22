@@ -3,18 +3,28 @@
 ## Сборка
 
 ```powershell
-# Камера и кодек: сначала, если папки native\bin нет. Нужны Visual Studio Build Tools с C++
+# Виртуальная камера: сначала, если папки native\bin нет. Нужны Visual Studio Build Tools с C++
 powershell -ExecutionPolicy Bypass -File native\build.ps1
 
-# ПК (.NET 10 SDK)
-dotnet build pc\OmniTether.sln -c Debug
-dotnet run --project pc\OmniTether.Tests          # самопроверка протокола (-- -v — с журналом, -- --no-audio — без звуковых устройств)
-dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -o out
+# Компьютер. Нужны ещё Rust и CMake: кодек Opus собирается из исходников
+cd rust
+cargo test                 # в том числе весь протокол с поддельным телефоном; мышь, звук и настройки не затрагивает
+cargo build --release      # rust\target\release\OmniTether.exe — его и публикуют в выпуске
+cd ..
 
 # Android (JDK из Android Studio; путь к Android SDK — в android\local.properties или ANDROID_HOME)
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 cd android; .\gradlew.bat testDebugUnitTest assembleRelease
 ```
+
+Если сборка пишет `could not find any instance of Visual Studio`, проверьте переменную среды `CMAKE_GENERATOR`: в ней не должно быть другой версии Visual Studio.
+
+Программу для компьютера можно запустить с параметрами:
+
+- `--minimized` — сразу в трей;
+- `--settings <папка>` — с настройками из другой папки, например для проверки.
+
+Работать может только одна копия. Внутренние ошибки записываются в `%APPDATA%\OmniTether\error.log`.
 
 Ключ подписи релиза хранится вне репозитория: `%USERPROFILE%\.omnitether-signing\keystore.properties`
 (storeFile, storePassword, keyAlias, keyPassword) или путь в `OMNITETHER_SIGNING`. Без него
@@ -26,13 +36,14 @@ cd android; .\gradlew.bat testDebugUnitTest assembleRelease
 
 ```
 protocol/                 протокол: PROTOCOL.md — общее подключение, SOUND/CAM/INPUT.md — что идёт внутри каналов
-pc/OmniTether/            WPF, .NET 10
-  UI/OmniWindow.*         общее окно: главная, функции, настройки, журнал, трей, QR, брандмауэр
-  Core/Link/              общий порт: сопряжение, шифрование, каналы
-  Core/                   IModule, настройки OmniTether, автозапуск, правило брандмауэра
-  Modules/Sound|Cam|Input прежние программы в виде модулей (их окна стали вкладками)
-pc/OmniTether.Tests/      самопроверка: второй конец протокола и все сценарии подключения
-native/                   виртуальная камера и кодек (из CamTether)
+rust/                     программа для Windows
+  src/main.rs             запуск: одна копия, параметры, сборка частей вместе
+  src/link/, crypto.rs    общий порт: сопряжение, шифрование, каналы
+  src/sound|cam|input     звук и микрофон (WASAPI, Opus), камера (Media Foundation), мышь и клавиатура
+  src/ui/                 окно на Win32 и GDI, значок в трее, вопросы
+  src/system.rs           автозапуск, сеть, брандмауэр, adb
+  tests/phone/            самопроверка: второй конец протокола и все сценарии подключения
+native/                   виртуальная камера на C++ (фильтр DirectShow, из CamTether): её загружают Zoom, Discord и браузеры
 android/                  Kotlin + Compose, пакет com.omnitether.app
   com/omnitether/app      главный экран, выбор ПК, настройки, связь функций
   com/omnitether/app/link общее подключение и каналы
@@ -42,9 +53,8 @@ android/                  Kotlin + Compose, пакет com.omnitether.app
 Всё идёт через один порт — **59140** (TCP и UDP) — и всё зашифровано, включая звук. Телефон держит одно управляющее
 соединение, а каждая функция открывает свой канал, поэтому видео не задерживает мышь и звук.
 
-Старые приложения SoundTether, CamTether и MouseTether на телефоне по умолчанию не подключатся. Если они нужны, включите на
-компьютере Настройки → «Поддержка старых приложений»: откроются прежние порты 59110/59111, 59120/59121 и 59130/59131.
-Звук SoundTether при этом **не шифруется**.
+Окно рисуется своим кодом, без браузера и библиотек интерфейса: в трее программа занимает около 3 МБ собственной памяти, с открытым
+окном — 7–15 МБ. С клавиатуры оно работает (Tab, пробел, стрелки), но экранные дикторы его пока не читают.
 
 Когда приложение уходит с экрана и звук не идёт, телефон самое большее через 15 секунд закрывает соединение, а при возвращении
 восстанавливает его вместе с включёнными функциями. Пока играет динамик или работает микрофон, связь держится и в фоне.
