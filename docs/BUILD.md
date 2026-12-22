@@ -6,7 +6,7 @@
 # Камера и кодек: сначала, если папки native\bin нет. Нужны Visual Studio Build Tools с C++
 powershell -ExecutionPolicy Bypass -File native\build.ps1
 
-# ПК (.NET 8 SDK)
+# ПК (.NET 10 SDK)
 dotnet build pc\OmniTether.sln -c Debug
 dotnet run --project pc\OmniTether.Tests          # самопроверка протокола (-- -v — с журналом, -- --no-audio — без звуковых устройств)
 dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -p:EnableCompressionInSingleFile=true -o out
@@ -26,7 +26,7 @@ cd android; .\gradlew.bat testDebugUnitTest assembleRelease
 
 ```
 protocol/                 протокол: PROTOCOL.md — общее подключение, SOUND/CAM/INPUT.md — что идёт внутри каналов
-pc/OmniTether/            WPF, .NET 8
+pc/OmniTether/            WPF, .NET 10
   UI/OmniWindow.*         общее окно: главная, функции, настройки, журнал, трей, QR, брандмауэр
   Core/Link/              общий порт: сопряжение, шифрование, каналы
   Core/                   IModule, настройки OmniTether, автозапуск, правило брандмауэра
