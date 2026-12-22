@@ -21,7 +21,7 @@ use windows::{
             IMMNotificationClient_Impl, MMDeviceEnumerator, WAVEFORMATEX, eConsole, eMultimedia, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ},
+            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ},
             Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
         },
     },
@@ -29,6 +29,7 @@ use windows::{
 };
 
 use super::{Audio, Guard, RATE, Sink, SoundSettings, Source};
+use crate::win::Com;
 
 /// Смена устройства вывода Windows. Открытого API нет; этот интерфейс вызывает и панель «Звук».
 #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
@@ -122,22 +123,6 @@ impl IMMNotificationClient_Impl for Watcher_Impl {
 }
 
 // ───────── устройства ─────────
-
-struct Com(bool);
-impl Com {
-    fn new() -> Self {
-        // SAFETY: парный CoUninitialize вызывается в том же потоке
-        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-    }
-}
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: инициализация в этом потоке удалась
-            unsafe { CoUninitialize() };
-        }
-    }
-}
 
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     // SAFETY: обычное создание COM-объекта

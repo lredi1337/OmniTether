@@ -16,6 +16,7 @@ use std::{
 };
 
 use omnitether::{
+    cam::{CamModule, CamSettings, Frame, Screen, View},
     input::{Button, InputModule, Sink},
     link::{Approval, Channel, Host, Server, Session},
     settings::Settings,
@@ -121,14 +122,53 @@ impl Heard {
     }
 }
 
+/// Виртуальная камера, которая запоминает последний кадр.
+#[derive(Clone, Default)]
+struct FakeScreen(Arc<Mutex<Seen>>);
+
+#[derive(Default)]
+struct Seen {
+    frames: u32,
+    size: (usize, usize),
+    /// Яркость в середине левой и правой половин.
+    luma: (u8, u8),
+    view: View,
+    idle: bool,
+    starting: bool,
+    watched: bool,
+}
+
+impl Screen for FakeScreen {
+    fn show(&self, f: &Frame, view: View) {
+        let mut s = self.0.lock().unwrap();
+        let row = f.height / 2 * f.stride;
+        s.frames += 1;
+        s.size = (f.width, f.height);
+        s.luma = (f.y[row + f.width / 4], f.y[row + f.width * 3 / 4]);
+        s.view = view;
+        s.idle = false;
+    }
+    fn idle(&self) {
+        self.0.lock().unwrap().idle = true;
+    }
+    fn set_starting(&self, on: bool) {
+        self.0.lock().unwrap().starting = on;
+    }
+    fn last_read(&self) -> Option<Duration> {
+        self.0.lock().unwrap().watched.then_some(Duration::ZERO)
+    }
+}
+
 struct Control {
     approval: Approval,
     code: String,
     windows: usize,
     cam: bool,
+    echo: bool,
 }
 
 struct TestHost {
+    cam: Arc<CamModule>,
     input: Arc<InputModule>,
     sound: Arc<SoundModule>,
     control: Arc<Mutex<Control>>,
@@ -171,7 +211,8 @@ impl Host for TestHost {
     fn opened(&self, ch: Arc<Channel>) {
         match ch.name {
             "input" => self.input.attach(ch),
-            "cam" => echo(ch),
+            "cam" if self.control.lock().unwrap().echo => echo(ch),
+            "cam" => self.cam.attach(ch),
             _ => self.sound.attach(ch),
         }
     }
@@ -183,11 +224,13 @@ impl Host for TestHost {
 fn main() {
     let port = std::env::args().nth(1).and_then(|a| a.parse().ok()).expect("порт первым параметром");
     let sink = FakeSink::default();
-    let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true }));
+    let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true, echo: false }));
     let input = InputModule::new(sink.clone());
     let audio = FakeAudio::default();
     let sound = SoundModule::new(audio.clone(), Default::default());
-    let host = TestHost { input: input.clone(), sound: sound.clone(), control: control.clone() };
+    let screen = FakeScreen::default();
+    let cam = CamModule::new(screen.clone(), CamSettings::default());
+    let host = TestHost { cam: cam.clone(), input: input.clone(), sound: sound.clone(), control: control.clone() };
     let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), host);
 
     for line in std::io::stdin().lock().lines() {
@@ -204,7 +247,16 @@ fn main() {
                     _ => Approval::NoAnswer,
                 }
             }
-            "cam" => control.lock().unwrap().cam = arg == "on",
+            "cam" => {
+                let mut c = control.lock().unwrap();
+                (c.cam, c.echo) = (arg != "off", arg == "echo");
+            }
+            "watch" => screen.0.lock().unwrap().watched = arg == "on",
+            "video" => {
+                let s = screen.0.lock().unwrap();
+                result = json!({"phones": cam.count(), "frames": s.frames, "w": s.size.0, "h": s.size.1, "left": s.luma.0, "right": s.luma.1,
+                    "rot": s.view.rotation, "mirror": s.view.mirror, "fps": s.view.fps, "idle": s.idle, "starting": s.starting});
+            }
             "qr" => result["key"] = server.settings.begin_pairing(Duration::from_secs(60)).into(),
             "avail" => server.announce_available(),
             "request" => server.sessions().iter().for_each(|s| s.request(arg, true)),

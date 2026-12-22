@@ -8,6 +8,7 @@ using CamTether.Server.Net;
 using OmniTether.Core;
 using SoundTether.Server.Audio;
 using Audio = SoundTether.Server.Protocol.Proto;
+using CamProto = CamTether.Server.Net.Proto;
 
 /// <summary>
 /// Перекрёстная проверка: телефон из самопроверки C# подключается к серверу на Rust (rust/examples/test_host.rs).
@@ -42,6 +43,16 @@ static class RustServer
         int ups = 0;
         for (int i = 1; i < s.Count; i++) if (s[i - 1] < 0 && s[i] >= 0) ups++;
         return ((int)Math.Round(ups * 48000.0 / s.Count), s.Max(MathF.Abs));
+    }
+
+    /// <summary>Кадры ролика 640×360: слева белое, справа чёрное, каждый десятый — ключевой.</summary>
+    static List<byte[]> Clip()
+    {
+        using var s = typeof(RustServer).Assembly.GetManifestResourceStream("cam.h264")!;
+        var data = new byte[s.Length];
+        s.ReadExactly(data);
+        var starts = Enumerable.Range(0, data.Length - 4).Where(i => data.AsSpan(i, 5).SequenceEqual(new byte[] { 0, 0, 0, 1, 9 })).Append(data.Length).ToList();
+        return starts.Zip(starts.Skip(1), (a, b) => data[a..b]).ToList();
     }
 
     static JsonObject Ask(Process host, string command)
@@ -103,7 +114,7 @@ static class RustServer
         Check("неизвестный канал отвергнут", (await phone.Attach("disk")).error == "session");
         ask("cam off");
         Check("выключенная функция", (await phone.Attach("cam")).error == "off");
-        ask("cam on");
+        ask("cam echo");
         var (inp, _) = await phone.Attach("input");
         Check("канал ввода открыт", inp != null && T(await inp.ReadJson("welcome")) == "welcome");
         var pkt = inp!.Datagram(Motion(1, 10, 5));
@@ -203,6 +214,56 @@ static class RustServer
         spk.SendJson(Start("speaker", "opus", 2, false));
         await spk.ReadJson("started");
         Check("динамик снова слушает", (int?)ask("sound")["captures"] == 1);
+
+        Console.WriteLine("Rust: камера");
+        ask("cam on");
+        async Task<bool> Video(Func<JsonObject, bool> f) { for (int i = 0; i < 150; i++) { if (f(ask("video"))) return true; await Task.Delay(20); } return false; }
+        Alive();
+        ask("watch on");
+        var (cam, _) = await phone.Attach("cam");
+        Check("канал камеры открыт", (string?)(await cam!.ReadJson("welcome"))["id"] == "test-pc");
+        cam.SendJson(new JsonObject { ["t"] = "stream", ["on"] = true, ["w"] = 640, ["h"] = 360, ["fps"] = 30, ["rot"] = 90, ["mirror"] = true, ["cam"] = "back" });
+        var clip = Clip();
+        uint frameNo = 0;
+        // мелкие части: каждый кадр собирается из нескольких
+        void SendFrames(int from, int count)
+        {
+            for (int n = from; n < from + count; n++, frameNo++)
+                for (int at = 0; at < clip[n].Length; at += 50)
+                {
+                    int len = Math.Min(50, clip[n].Length - at);
+                    int flags = (n % 10 == 0 ? CamProto.VideoKey : 0) | (at == 0 ? CamProto.VideoFirst : 0) | (at + len == clip[n].Length ? CamProto.VideoLast : 0);
+                    cam.SendFrame(CamProto.FrameVideo, CamProto.VideoChunk(frameNo, (byte)flags, frameNo * 33333ul, clip[n].AsSpan(at, len)));
+                }
+        }
+        SendFrames(3, 1);
+        Check("без ключевого кадра ПК просит его", T(await cam.ReadJson("keyframe")) == "keyframe");
+        SendFrames(0, 10);
+        bool shown = await Video(v => (int)v["frames"]! == 10);
+        var pic = ask("video");
+        Check("видео декодировано", shown && (int)pic["w"]! == 640 && (int)pic["h"]! == 360 && (int)pic["left"]! > 225 && (int)pic["right"]! < 25, pic.ToJsonString());
+        Check("поворот и отражение от телефона", (int)pic["rot"]! == 90 && (bool)pic["mirror"]! && (int)pic["fps"]! == 30);
+        cam.SendJson(new JsonObject { ["t"] = "ping", ["ts"] = 9 });
+        var camPong = await cam.ReadJson("pong");
+        Check("камера отвечает на ping", (int?)camPong["ts"] == 9 && (double)camPong["fps"]! > 0, camPong.ToJsonString());
+        ask("watch off");
+        var left = Stopwatch.StartNew();
+        var demand = cam.ReadJson("demand");
+        while (!demand.IsCompleted && left.ElapsedMilliseconds < 8000)
+        {
+            Alive();
+            cam.SendJson(new JsonObject { ["t"] = "ping", ["ts"] = 1 });
+            await Task.WhenAny(demand, Task.Delay(500));
+        }
+        Check("камеру закрыли — телефон на паузе через 5 с", (bool?)(await demand)["on"] == false && left.ElapsedMilliseconds is > 4500 and < 7000, $"{left.ElapsedMilliseconds} мс");
+        ask("watch on");
+        Check("камеру открыли — телефон снимает", (bool?)(await cam.ReadJson("demand"))["on"] == true);
+        SendFrames(10, 10);
+        Check("видео продолжилось", await Video(v => (int)v["frames"]! == 20 && !(bool)v["idle"]! && (bool)v["starting"]!));
+        cam.SendJson(new JsonObject { ["t"] = "stream", ["on"] = false, ["err"] = "Камера занята" });
+        Check("телефон не снимает — заставка", await Video(v => (bool)v["idle"]! && !(bool)v["starting"]!));
+        cam.Dispose();
+        Check("канал камеры закрыт", await Video(v => (int)v["phones"]! == 0));
 
         Console.WriteLine("Rust: просьбы и обрывы");
         phone.Send(new JsonObject { ["t"] = "state", ["fg"] = true, ["allow"] = true, ["on"] = new JsonArray("mouse"), ["hidden"] = new JsonArray("cam") });

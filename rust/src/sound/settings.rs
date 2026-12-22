@@ -60,10 +60,6 @@ pub struct SoundSettings {
 }
 
 impl SoundSettings {
-    pub fn default_dir() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("SoundTether"))
-    }
-
     pub fn load(dir: &Path) -> Self {
         let file = dir.join("settings.json");
         let (mut data, keep) = match read_patiently(&file) {

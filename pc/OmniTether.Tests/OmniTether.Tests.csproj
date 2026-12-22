@@ -11,4 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\OmniTether\OmniTether.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\rust\tests\data\cam.h264" LogicalName="cam.h264" />
+  </ItemGroup>
 </Project>

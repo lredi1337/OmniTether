@@ -1,11 +1,13 @@
 //! Мелочи Windows: время, имя компьютера, DPAPI.
 
 use std::{
+    marker::PhantomData,
     net::{Shutdown, TcpStream},
     os::windows::io::AsRawSocket,
     ptr::{null, null_mut},
 };
 
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{
     Foundation::{HANDLE, LocalFree},
     Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
@@ -67,6 +69,23 @@ pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
 
 pub fn unprotect(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     dpapi(data, false)
+}
+
+/// COM в этом потоке. Не `Send`: закрывать нужно там же, где открыли.
+pub(crate) struct Com(bool, PhantomData<*const ()>);
+impl Com {
+    pub fn new() -> Self {
+        // SAFETY: парный CoUninitialize вызывается в том же потоке
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok(), PhantomData)
+    }
+}
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: инициализация в этом потоке удалась
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 /// Оборвать соединение и разбудить потоки, которые ждут на нём данных.

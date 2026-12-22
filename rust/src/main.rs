@@ -10,6 +10,7 @@ use std::{
 };
 
 use omnitether::{
+    cam::{self, CamModule, CamSettings, Decoder, SharedCamera},
     crypto,
     input::{InputModule, WinInput},
     link::{Approval, Channel, Host, Server, Session},
@@ -28,6 +29,8 @@ use windows_sys::Win32::{
 const ASK_FOR: Duration = Duration::from_secs(60);
 
 struct App {
+    /// None — камера на этом компьютере работать не может.
+    cam: Option<Arc<CamModule>>,
     input: Arc<InputModule>,
     sound: Arc<SoundModule>,
 }
@@ -42,7 +45,7 @@ impl Host for App {
         let title = wide(&format!("OmniTether — новый телефон [{}]", crypto::hex(&crypto::random::<3>())));
         let known = s.server().settings.name_of(s.device_id()).map(|n| format!("\nТелефон с таким же id уже сопряжён: «{n}».")).unwrap_or_default();
         let text = wide(&format!(
-            "«{}» ({}) хочет управлять мышью и клавиатурой этого компьютера.{known}\n\nКод на телефоне должен быть таким же:  {}\n\n\
+            "«{}» ({}) хочет подключиться к этому компьютеру: звук, камера, мышь и клавиатура.{known}\n\nКод на телефоне должен быть таким же:  {}\n\n\
              Разрешайте только своему телефону: дальше он будет подключаться без вопросов.\n\nРазрешить?",
             s.device(),
             s.remote.ip(),
@@ -78,16 +81,39 @@ impl Host for App {
     }
 
     fn available(&self, channel: &str) -> bool {
-        channel != "cam" // камера ещё не перенесена
+        channel != "cam" || self.cam.is_some()
     }
 
     fn opened(&self, ch: Arc<Channel>) {
-        if ch.name == "input" { self.input.attach(ch) } else { self.sound.attach(ch) }
+        match (ch.name, &self.cam) {
+            ("input", _) => self.input.attach(ch),
+            ("cam", Some(cam)) => cam.attach(ch),
+            ("cam", None) => ch.close(),
+            _ => self.sound.attach(ch),
+        }
     }
 
     fn log(&self, text: &str) {
         log(text);
     }
+}
+
+/// Приготовить виртуальную камеру. Без неё остальное продолжает работать.
+fn open_cam(settings: CamSettings) -> Option<Arc<CamModule>> {
+    if !Decoder::supported() {
+        log("Камера не работает: в Windows N нужен «Пакет компонентов мультимедиа» (Media Feature Pack)");
+        return None;
+    }
+    let screen = SharedCamera::open().inspect_err(|e| log(&format!("Камера не работает: {}", e.message()))).ok()?;
+    if !settings.camera_removed {
+        // regsvr32 — отдельная программа, ждать её при запуске незачем
+        thread::spawn(|| match cam::install() {
+            Ok(true) => log("Виртуальная камера «CamTether» установлена. Уже открытые Zoom, Discord и браузеры нужно перезапустить"),
+            Ok(false) => {}
+            Err(e) => log(&format!("Не удалось установить виртуальную камеру: {e}")),
+        });
+    }
+    Some(CamModule::new(screen, settings))
 }
 
 static QUIT: OnceLock<mpsc::Sender<()>> = OnceLock::new();
@@ -109,8 +135,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let custom = std::env::args_os().nth(1).map(PathBuf::from);
-    let sound_dir = custom.as_ref().map(|d| d.join("SoundTether")).or_else(SoundSettings::default_dir);
-    let (Some(dir), Some(sound_dir)) = (custom.or_else(Settings::default_dir), sound_dir) else {
+    // настройки звука и камеры лежат рядом с общими, а при своей папке — внутри неё
+    let parts = custom.clone().or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
+    let (Some(dir), Some(parts)) = (custom.or_else(Settings::default_dir), parts) else {
         eprintln!("Не найдена папка настроек.");
         return ExitCode::FAILURE;
     };
@@ -120,14 +147,15 @@ fn main() -> ExitCode {
     }
     let port = settings.port();
     let input = InputModule::new(WinInput);
-    let sound_settings = Arc::new(SoundSettings::load(&sound_dir));
+    let sound_settings = Arc::new(SoundSettings::load(&parts.join("SoundTether")));
     let sound = SoundModule::new(WinAudio::new(sound_settings.clone(), log), sound_settings);
-    let server = Server::new(settings, App { input: input.clone(), sound: sound.clone() });
+    let cam = open_cam(CamSettings::load(&parts.join("CamTether")));
+    let server = Server::new(settings, App { cam: cam.clone(), input: input.clone(), sound: sound.clone() });
     if let Err(e) = server.start() {
         eprintln!("Не удалось открыть порт {port}: {e}");
         return ExitCode::FAILURE;
     }
-    println!("Предварительная версия на Rust: работают звук, микрофон, мышь и клавиатура. Выход — Ctrl+C.");
+    println!("Предварительная версия на Rust: работают звук, микрофон, камера, мышь и клавиатура. Выход — Ctrl+C.");
 
     let (tx, quit) = mpsc::channel();
     let _ = QUIT.set(tx);
@@ -137,7 +165,7 @@ fn main() -> ExitCode {
     server.stop();
     // в своих потоках телефоны отпускают зажатые клавиши, а звук возвращает устройства как было
     let end = Instant::now() + Duration::from_secs(2);
-    while input.count() + sound.count() > 0 && Instant::now() < end {
+    while input.count() + sound.count() + cam.as_ref().map_or(0, |c| c.count()) > 0 && Instant::now() < end {
         sleep(Duration::from_millis(10));
     }
     ExitCode::SUCCESS
