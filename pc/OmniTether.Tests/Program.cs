@@ -34,8 +34,15 @@ Console.WriteLine("Векторы (те же в LinkCryptoTest на Android)");
     Check("датаграмма", Hex(new DatagramCipher(key, 7).Seal(Encoding.UTF8.GetBytes("abc"))!) == "d7000000070000000174b4dc96ce21895a801f8c1a6b5ffa85d93f5f");
 }
 
-int port;
-using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) { probe.Bind(new IPEndPoint(IPAddress.Loopback, 0)); port = ((IPEndPoint)probe.LocalEndPoint!).Port; }
+// порт нужен свободный и для TCP, и для UDP, на всех адресах
+int port = 0;
+while (port == 0)
+{
+    using var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+    using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ExclusiveAddressUse = true };
+    tcp.Bind(new IPEndPoint(IPAddress.Any, 0));
+    try { udp.Bind(tcp.LocalEndPoint!); port = ((IPEndPoint)tcp.LocalEndPoint!).Port; } catch (SocketException) { }
+}
 
 if (Array.IndexOf(args, "--rust") is >= 0 and var ri && ri + 1 < args.Length)
 {

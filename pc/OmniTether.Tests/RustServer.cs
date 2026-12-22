@@ -26,10 +26,17 @@ static class RustServer
                 StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             },
         };
-        host.ErrorDataReceived += (_, e) => { if (verbose && e.Data != null) Console.WriteLine("        " + e.Data); };
+        var errors = new List<string>();
+        host.ErrorDataReceived += (_, e) => { if (e.Data == null) return; lock (errors) errors.Add(e.Data); if (verbose) Console.WriteLine("        " + e.Data); };
         host.Start();
         host.BeginErrorReadLine();
         try { await Scenario(c => Ask(host, c), port, (name, ok, extra) => check(name, ok, extra)); }
+        catch when (host.WaitForExit(1000))
+        {
+            Console.WriteLine($"стенд завершился с кодом 0x{host.ExitCode:X}:");
+            lock (errors) errors.ForEach(e => Console.WriteLine("  " + e));
+            throw;
+        }
         finally
         {
             host.StandardInput.Close(); // конец ввода завершает стенд
