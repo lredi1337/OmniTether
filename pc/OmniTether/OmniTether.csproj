@@ -21,6 +21,8 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
+    <!-- Сжатый exe вдвое меньше, но при запуске распаковывает все библиотеки в память: в трее это лишние 80 МБ -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
     <!-- в готовый файл не попадают пути компьютера, на котором его собрали -->

@@ -41,7 +41,21 @@ public partial class CamModule : UserControl, OmniTether.IModule
         };
         _previewTimer.Tick += (_, _) => UpdatePreview();
         TxtVersion.Text = "v" + (typeof(CamModule).Assembly.GetName().Version?.ToString(3) ?? "1.0");
-        IsVisibleChanged += (_, _) => { if (IsVisible) _previewTimer.Start(); else _previewTimer.Stop(); };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && !_cleaned)
+            {
+                _previewTimer.Start();
+                if (_inited) { RefreshAll(); _timer.Start(); }
+                return;
+            }
+            // страницы не видно: предпросмотр не держит камеру телефона включённой, а его картинка — память
+            _previewTimer.Stop();
+            _timer.Stop();
+            _server.PreviewWanted = false;
+            Preview.Source = _bmp = null;
+            _previewFrame = -1;
+        };
     }
 
     /// <summary>Окно OmniTether, в котором показан модуль (для диалогов).</summary>
@@ -63,7 +77,7 @@ public partial class CamModule : UserControl, OmniTether.IModule
         EnsureCamera();
         StartServer(quiet: _startHidden);
         RefreshAll();
-        _timer.Start();
+        if (IsVisible) _timer.Start();
     }
 
     public void Shutdown()

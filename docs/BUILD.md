@@ -9,7 +9,7 @@ powershell -ExecutionPolicy Bypass -File native\build.ps1
 # ПК (.NET 10 SDK)
 dotnet build pc\OmniTether.sln -c Debug
 dotnet run --project pc\OmniTether.Tests          # самопроверка протокола (-- -v — с журналом, -- --no-audio — без звуковых устройств)
-dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -p:EnableCompressionInSingleFile=true -o out
+dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -o out
 
 # Android (JDK из Android Studio; путь к Android SDK — в android\local.properties или ANDROID_HOME)
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"

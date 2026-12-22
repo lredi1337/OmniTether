@@ -31,7 +31,7 @@ public partial class InputModule : UserControl, OmniTether.IModule
         long reported = 0, nextReport = 0;
         _timer.Tick += (_, _) =>
         {
-            UpdateDevices();
+            if (IsVisible) UpdateDevices();
             long errors = Input.WinInput.FailedEvents;
             if (errors == reported || Environment.TickCount64 < nextReport) return;
             AppendLog($"Windows не приняла события ввода ({errors - reported}). Проверьте активное окно и рабочий стол.");
