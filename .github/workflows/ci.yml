@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
       # DLL камеры и кодека вшиваются в exe, поэтому собираются первыми
       - name: Камера и кодек
         shell: powershell
@@ -32,6 +32,13 @@ jobs:
       # на серверах GitHub нет звуковых устройств
       - name: Самопроверка
         run: dotnet run --project pc\OmniTether.Tests -c Release -- --no-audio
+      - name: Готовый exe
+        run: dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -p:EnableCompressionInSingleFile=true -o out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OmniTether-exe
+          path: out/OmniTether.exe
+          retention-days: 14
 
   android:
     name: Android

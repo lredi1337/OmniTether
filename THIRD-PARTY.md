@@ -6,7 +6,7 @@ OmniTether распространяется по лицензии [GPL-3.0](LICE
 |---|---|---|
 | [NAudio](https://github.com/naudio/NAudio) (Core, Wasapi) 2.2.1, © Mark Heath 2023 | Windows | MIT |
 | [QRCoder](https://github.com/codebude/QRCoder) 1.6.0, © Raffael Herrmann | Windows | MIT |
-| [.NET 8](https://github.com/dotnet/runtime), © .NET Foundation and Contributors | Windows | MIT |
+| [.NET 10](https://github.com/dotnet/runtime), © .NET Foundation and Contributors | Windows | MIT |
 | [Concentus](https://github.com/lostromb/concentus) 2.2.2 и его версия для Java 1.0.2 (кодек Opus) | Windows, Android | BSD, 3 пункта |
 | [AndroidX и Jetpack Compose](https://developer.android.com/jetpack/androidx) | Android | Apache 2.0 |
 | [Kotlin](https://github.com/JetBrains/kotlin) и [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | Android | Apache 2.0 |
