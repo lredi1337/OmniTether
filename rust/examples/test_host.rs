@@ -1,0 +1,149 @@
+//! Стенд для перекрёстной проверки: сервер на Rust, которым управляет самопроверка на C#
+//! (`dotnet run --project pc\OmniTether.Tests -- --rust <путь к test_host.exe>`).
+//! Команды приходят строками на stdin, на каждую — одна строка JSON в stdout. Ввод записывается, а не выполняется.
+
+use std::{
+    io::{BufRead, Read},
+    path::Path,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use omnitether::{
+    input::{Button, InputModule, Sink},
+    link::{Approval, Channel, Host, Server, Session},
+    settings::Settings,
+};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct Record {
+    x: i32,
+    y: i32,
+    held: i32,
+    typed: Vec<u16>,
+}
+
+#[derive(Clone, Default)]
+struct FakeSink(Arc<Mutex<Record>>);
+
+impl Sink for FakeSink {
+    fn move_by(&self, dx: i32, dy: i32) {
+        let mut r = self.0.lock().unwrap();
+        r.x += dx;
+        r.y += dy;
+    }
+    fn wheel(&self, _: i32, _: i32) {}
+    fn button(&self, _: Button, down: bool) {
+        self.0.lock().unwrap().held += if down { 1 } else { -1 };
+    }
+    fn key(&self, _: u16, _: bool) {}
+    fn unicode(&self, unit: u16) {
+        self.0.lock().unwrap().typed.push(unit);
+    }
+}
+
+struct Control {
+    approval: Approval,
+    code: String,
+    windows: usize,
+    cam: bool,
+}
+
+struct TestHost {
+    input: Arc<InputModule>,
+    control: Arc<Mutex<Control>>,
+}
+
+/// Канал, который возвращает телефону всё, что получил.
+fn echo(ch: Arc<Channel>) {
+    let weak = Arc::downgrade(&ch);
+    ch.on_received(move |d| {
+        if let Some(ch) = weak.upgrade() {
+            ch.send_datagram(d);
+        }
+    });
+    thread::spawn(move || {
+        let Some(mut r) = ch.reader() else { return };
+        let mut buf = vec![0; 100_000];
+        while let Ok(n @ 1..) = r.read(&mut buf) {
+            let _ = ch.write(&buf[..n]);
+        }
+        ch.close();
+    });
+}
+
+impl Host for TestHost {
+    fn approve(&self, s: &Session) -> Approval {
+        let answer = {
+            let mut c = self.control.lock().unwrap();
+            c.code = s.pair_code().into();
+            c.windows += 1;
+            c.approval
+        };
+        while answer == Approval::NoAnswer && !s.is_closed() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        answer
+    }
+    fn available(&self, channel: &str) -> bool {
+        channel != "cam" || self.control.lock().unwrap().cam
+    }
+    fn opened(&self, ch: Arc<Channel>) {
+        if ch.name == "input" { self.input.attach(ch) } else { echo(ch) }
+    }
+    fn log(&self, text: &str) {
+        eprintln!("{text}");
+    }
+}
+
+fn main() {
+    let port = std::env::args().nth(1).and_then(|a| a.parse().ok()).expect("порт первым параметром");
+    let sink = FakeSink::default();
+    let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true }));
+    let input = InputModule::new(sink.clone());
+    let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), TestHost { input: input.clone(), control: control.clone() });
+
+    for line in std::io::stdin().lock().lines() {
+        let line = line.expect("stdin");
+        let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));
+        let mut result = json!({});
+        match cmd {
+            "start" => server.start().expect("порт занят"),
+            "stop" => server.stop(),
+            "approve" => {
+                control.lock().unwrap().approval = match arg {
+                    "yes" => Approval::Yes,
+                    "no" => Approval::No,
+                    _ => Approval::NoAnswer,
+                }
+            }
+            "cam" => control.lock().unwrap().cam = arg == "on",
+            "qr" => result["key"] = server.settings.begin_pairing(Duration::from_secs(60)).into(),
+            "avail" => server.announce_available(),
+            "request" => server.sessions().iter().for_each(|s| s.request(arg, true)),
+            "state" => {
+                let (r, c) = (sink.0.lock().unwrap(), control.lock().unwrap());
+                let sessions: Vec<Value> = server
+                    .sessions()
+                    .iter()
+                    .filter(|s| s.is_ready())
+                    .map(|s| {
+                        let p = s.phone();
+                        json!({"id": s.device_id(), "fg": p.foreground, "input": p.is_on("input"), "mic": p.is_on("mic"), "camHidden": p.is_hidden("cam"), "ask": s.ask_text("mic")})
+                    })
+                    .collect();
+                result = json!({"x": r.x, "y": r.y, "held": r.held, "typed": String::from_utf16_lossy(&r.typed), "inputs": input.count(),
+                    "code": c.code, "windows": c.windows, "sessions": sessions});
+            }
+            // взаимное чтение файла настроек: C# записал, Rust прочитал и дописал
+            "settings" => {
+                let s = Settings::load(Path::new(arg));
+                result = json!({"token": s.token_of("cs"), "id": s.server_id(), "added": s.trust("rust", "Телефон 2")});
+            }
+            _ => panic!("неизвестная команда {cmd}"),
+        }
+        println!("{result}");
+    }
+}

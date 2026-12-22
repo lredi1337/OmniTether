@@ -37,6 +37,13 @@ Console.WriteLine("Векторы (те же в LinkCryptoTest на Android)");
 int port;
 using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) { probe.Bind(new IPEndPoint(IPAddress.Loopback, 0)); port = ((IPEndPoint)probe.LocalEndPoint!).Port; }
 
+if (Array.IndexOf(args, "--rust") is >= 0 and var ri && ri + 1 < args.Length)
+{
+    await RustServer.Run(args[ri + 1], port, args.Contains("-v"), (name, ok, extra) => Check(name, ok, extra));
+    Console.WriteLine(failed == 0 ? "\nВсё прошло" : $"\nОшибок: {failed}");
+    return failed;
+}
+
 var st = new OmniSettings { NoSave = true, ServerId = "test-pc", ServerName = "ТЕСТ", Port = port };
 var sink = new FakeSink();
 var input = new MouseTether.Server.Net.InputServer(new MouseTether.Server.AppSettings { NoSave = true }, sink);

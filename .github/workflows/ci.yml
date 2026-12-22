@@ -32,6 +32,17 @@ jobs:
       # на серверах GitHub нет звуковых устройств
       - name: Самопроверка
         run: dotnet run --project pc\OmniTether.Tests -c Release -- --no-audio
+      - name: Rust — стиль и тесты
+        shell: bash
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release --bins --examples
+      # «телефон» из самопроверки C# против сервера на Rust
+      - name: Rust — перекрёстная проверка
+        run: dotnet run --project pc\OmniTether.Tests -c Release -- --rust rust\target\release\examples\test_host.exe
       - name: Готовый exe
         run: dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -o out
       - uses: actions/upload-artifact@v7

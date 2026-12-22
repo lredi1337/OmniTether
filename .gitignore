@@ -31,3 +31,4 @@ native/obj/
 
 # прочее
 .shots/
+rust/target/
