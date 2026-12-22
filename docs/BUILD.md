@@ -17,7 +17,8 @@ cd android; .\gradlew.bat testDebugUnitTest assembleRelease
 ```
 
 Ключ подписи релиза хранится вне репозитория: `%USERPROFILE%\.omnitether-signing\keystore.properties`
-(storeFile, storePassword, keyAlias, keyPassword) или путь в `OMNITETHER_SIGNING`. Без него apk подписывается отладочным ключом.
+(storeFile, storePassword, keyAlias, keyPassword) или путь в `OMNITETHER_SIGNING`. Без него
+получится неподписанный `app-release-unsigned.apk`, который не установится. Чтобы попробовать приложение без ключа, соберите `assembleDebug`.
 
 Этот файл и ключ нельзя терять: без них обновление не установится поверх уже выпущенной версии. В репозиторий их добавлять нельзя.
 

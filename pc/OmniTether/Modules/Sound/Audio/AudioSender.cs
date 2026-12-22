@@ -22,6 +22,10 @@ public sealed class AudioSender
     public long FramesSent;
     public long BytesSent;
 
+    /// <summary>Кодировщик не справился (сообщается один раз на поток).</summary>
+    public event Action<string>? Failed;
+    bool _failed;
+
     public AudioSender(StreamParams p, uint session, PacketSink send)
     {
         _p = p;
@@ -61,7 +65,11 @@ public sealed class AudioSender
     {
         int len;
         try { len = _enc.Encode(_acc, _frameSamples, _pkt.AsSpan(Proto.HeaderSize)); }
-        catch { len = 0; }
+        catch (Exception ex)
+        {
+            len = 0;
+            if (!_failed) { _failed = true; Failed?.Invoke(ex.Message); }
+        }
         if (len <= 0) return;
         Proto.WriteHeader(_pkt, Proto.TypeAudio, _enc.CodecId, (byte)_p.Channels, _session, _seq, _ts);
         _seq++;

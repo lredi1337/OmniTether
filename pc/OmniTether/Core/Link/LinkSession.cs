@@ -205,7 +205,8 @@ public sealed class LinkSession
         _ = Task.Run(async () =>
         {
             bool ok = false;
-            try { ok = await _server.Approve(this); } catch { }
+            try { ok = await _server.Approve(this); }
+            catch (Exception ex) { _server.LogMsg($"{DeviceName}: не удалось спросить разрешение — {ex.Message}"); }
             _server.EndPending(this, ok, answered: !NoAnswer && !_closed.IsCancellationRequested);
             if (_closed.IsCancellationRequested) return;
             if (ok && _server.HasNewer(this)) Kick("replaced");

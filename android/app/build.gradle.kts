@@ -20,7 +20,8 @@ android {
     }
 
     // Ключ релиза хранится вне репозитория: файл из OMNITETHER_SIGNING или ~/.omnitether-signing/keystore.properties
-    // (storeFile, storePassword, keyAlias, keyPassword). Без него релиз подписывается отладочным ключом.
+    // (storeFile, storePassword, keyAlias, keyPassword). Без него apk остаётся неподписанным:
+    // отладочная подпись незаметна, а обновление с ней не встанет поверх выпущенной версии.
     val signingFile = (System.getenv("OMNITETHER_SIGNING")?.let { file(it) }
         ?: File(System.getProperty("user.home"), ".omnitether-signing/keystore.properties"))
     val releaseSigning = if (signingFile.isFile) {
@@ -38,7 +39,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
+            signingConfig = releaseSigning
         }
     }
 

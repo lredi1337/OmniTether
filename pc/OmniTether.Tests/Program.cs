@@ -231,6 +231,19 @@ Console.WriteLine("Настройки");
     Directory.Delete(dir, true);
 }
 
+Console.WriteLine("Старые приложения и обновления");
+{
+    var m = new MouseTether.Server.AppSettings { NoSave = true };
+    Check("мышь: без показа QR ключа нет", m.OpenPairKey() == null);
+    string k1 = m.BeginPairing(TimeSpan.FromMinutes(1));
+    Check("мышь: чужой ключ не принят", !m.ConsumePairKey("x") && m.OpenPairKey() == k1);
+    Check("мышь: QR-ключ одноразовый", m.ConsumePairKey(k1) && !m.ConsumePairKey(k1) && m.OpenPairKey() == null);
+    Check("мышь: новый показ меняет ключ", m.BeginPairing(TimeSpan.FromMinutes(1)) != k1);
+    var v = OmniTether.UpdateCheck.ParseTag("v0.4.0")!;
+    Check("сравнение версий", !OmniTether.UpdateCheck.IsNewer(v, new Version(0, 4, 0, 0)) && OmniTether.UpdateCheck.IsNewer(v, new Version(0, 3, 9, 0))
+        && !OmniTether.UpdateCheck.IsNewer(v, new Version(0, 10, 0, 0)) && OmniTether.UpdateCheck.ParseTag("beta") == null);
+}
+
 Console.WriteLine("Ввод и звук");
 {
     var s2 = new FakeSink();

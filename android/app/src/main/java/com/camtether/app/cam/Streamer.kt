@@ -13,7 +13,6 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -354,11 +353,16 @@ object Streamer {
         else -> "Ошибка камеры ($e)"
     }
 
-    private fun encoderCaps(): MediaCodecInfo.CodecCapabilities? = try {
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } }
-            ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-    } catch (_: Exception) { null }
+    private var avcCaps: MediaCodecInfo.CodecCapabilities? = null
+
+    /** Возможности того кодировщика, который Android выберет сам, а не первого в списке: их может быть несколько. */
+    private fun encoderCaps(): MediaCodecInfo.CodecCapabilities? = avcCaps ?: try {
+        val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        try { c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC) } finally { c.release() }
+    } catch (e: Exception) {
+        Log.w(TAG, "encoder caps: ${e.message}")
+        null
+    }.also { avcCaps = it }
 
     private fun startEncoder(my: Int, size: Size, fps: Int, bitrate: Int, tuned: Boolean) {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {

@@ -260,6 +260,8 @@ public sealed class ClientSession
                 keys = Handshake.Derive(dh, mode, psk.Length == 0 ? null : psk, th);
                 CryptographicOperations.ZeroMemory(dh);
                 if (!CryptographicOperations.FixedTimeEquals(keys.Proof, proof)) keys = null;
+                // ключ из QR-кода одноразовый: сгорает при первом сопряжении (второй телефон по тому же QR не войдёт)
+                else if (mode == Handshake.ModePair && !s.ConsumePairKey(psk)) keys = null;
             }
             catch (CryptographicException) { keys = null; }
         }
@@ -297,7 +299,8 @@ public sealed class ClientSession
         _ = Task.Run(async () =>
         {
             bool ok = false;
-            try { ok = await _server.Approve(this); } catch { }
+            try { ok = await _server.Approve(this); }
+            catch (Exception ex) { _server.LogMsg($"{DeviceName}: не удалось спросить разрешение — {ex.Message}"); }
             Pending = false;
             _server.EndPending(this, ok);
             if (_closed.IsCancellationRequested) return;
