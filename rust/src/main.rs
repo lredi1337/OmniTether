@@ -1,4 +1,4 @@
-//! Предварительная версия без окна: связь с телефоном, мышь и клавиатура. Журнал — в консоли, выход — Ctrl+C.
+//! Предварительная версия без окна: связь с телефоном, звук, мышь и клавиатура. Журнал — в консоли, выход — Ctrl+C.
 
 use std::{
     path::PathBuf,
@@ -14,6 +14,7 @@ use omnitether::{
     input::{InputModule, WinInput},
     link::{Approval, Channel, Host, Server, Session},
     settings::Settings,
+    sound::{SoundModule, SoundSettings, WinAudio},
     win::{now_iso, wide},
 };
 use windows_sys::Win32::{
@@ -28,6 +29,11 @@ const ASK_FOR: Duration = Duration::from_secs(60);
 
 struct App {
     input: Arc<InputModule>,
+    sound: Arc<SoundModule>,
+}
+
+fn log(text: &str) {
+    println!("[{}] {text}", &now_iso()[11..]);
 }
 
 impl Host for App {
@@ -72,15 +78,15 @@ impl Host for App {
     }
 
     fn available(&self, channel: &str) -> bool {
-        channel == "input" // звук и камера ещё не перенесены
+        channel != "cam" // камера ещё не перенесена
     }
 
     fn opened(&self, ch: Arc<Channel>) {
-        self.input.attach(ch);
+        if ch.name == "input" { self.input.attach(ch) } else { self.sound.attach(ch) }
     }
 
     fn log(&self, text: &str) {
-        println!("[{}] {text}", &now_iso()[11..]);
+        log(text);
     }
 }
 
@@ -102,7 +108,9 @@ fn main() -> ExitCode {
         eprintln!("OmniTether уже запущен. Закройте его через значок у часов и повторите.");
         return ExitCode::FAILURE;
     }
-    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from).or_else(Settings::default_dir) else {
+    let custom = std::env::args_os().nth(1).map(PathBuf::from);
+    let sound_dir = custom.as_ref().map(|d| d.join("SoundTether")).or_else(SoundSettings::default_dir);
+    let (Some(dir), Some(sound_dir)) = (custom.or_else(Settings::default_dir), sound_dir) else {
         eprintln!("Не найдена папка настроек.");
         return ExitCode::FAILURE;
     };
@@ -112,12 +120,14 @@ fn main() -> ExitCode {
     }
     let port = settings.port();
     let input = InputModule::new(WinInput);
-    let server = Server::new(settings, App { input: input.clone() });
+    let sound_settings = Arc::new(SoundSettings::load(&sound_dir));
+    let sound = SoundModule::new(WinAudio::new(sound_settings.clone(), log), sound_settings);
+    let server = Server::new(settings, App { input: input.clone(), sound: sound.clone() });
     if let Err(e) = server.start() {
         eprintln!("Не удалось открыть порт {port}: {e}");
         return ExitCode::FAILURE;
     }
-    println!("Предварительная версия на Rust: работают мышь и клавиатура. Выход — Ctrl+C.");
+    println!("Предварительная версия на Rust: работают звук, микрофон, мышь и клавиатура. Выход — Ctrl+C.");
 
     let (tx, quit) = mpsc::channel();
     let _ = QUIT.set(tx);
@@ -125,9 +135,9 @@ fn main() -> ExitCode {
     unsafe { SetConsoleCtrlHandler(Some(on_quit), 1) };
     let _ = quit.recv();
     server.stop();
-    // телефоны отпускают зажатые клавиши в своих потоках
-    let end = Instant::now() + Duration::from_secs(1);
-    while input.count() > 0 && Instant::now() < end {
+    // в своих потоках телефоны отпускают зажатые клавиши, а звук возвращает устройства как было
+    let end = Instant::now() + Duration::from_secs(2);
+    while input.count() + sound.count() > 0 && Instant::now() < end {
         sleep(Duration::from_millis(10));
     }
     ExitCode::SUCCESS

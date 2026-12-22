@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use crate::{crypto, proto::DEFAULT_PORT, win};
 
 /// null в файле — то же, что отсутствие поля.
-fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(crate) fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
@@ -267,7 +267,7 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     s.into()
 }
 
-fn read_patiently(p: &Path) -> io::Result<String> {
+pub(crate) fn read_patiently(p: &Path) -> io::Result<String> {
     let mut left = 10;
     loop {
         match fs::read(p) {
@@ -281,7 +281,7 @@ fn read_patiently(p: &Path) -> io::Result<String> {
     }
 }
 
-fn write_durable(p: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_durable(p: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir)?;
     }

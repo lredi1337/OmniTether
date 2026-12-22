@@ -346,7 +346,8 @@ impl Server {
         let Some((s, key, name, nc)) = checked else {
             return farewell(&tcp, &json!({"t": "error", "code": "session"}));
         };
-        if !self.host.available(name) {
+        let module = if matches!(name, "spk" | "mic") { "sound" } else { name };
+        if !self.settings.is_enabled(module) || !self.host.available(name) {
             return farewell(&tcp, &json!({"t": "error", "code": "off"}));
         }
 

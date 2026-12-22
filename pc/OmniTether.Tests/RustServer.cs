@@ -6,6 +6,8 @@ using System.Text;
 using System.Text.Json.Nodes;
 using CamTether.Server.Net;
 using OmniTether.Core;
+using SoundTether.Server.Audio;
+using Audio = SoundTether.Server.Protocol.Proto;
 
 /// <summary>
 /// Перекрёстная проверка: телефон из самопроверки C# подключается к серверу на Rust (rust/examples/test_host.rs).
@@ -33,6 +35,13 @@ static class RustServer
             if (!host.WaitForExit(3000)) host.Kill();
         }
         check("стенд завершился без ошибок", host.ExitCode == 0, "");
+    }
+
+    static (int freq, float peak) Measure(List<float> s)
+    {
+        int ups = 0;
+        for (int i = 1; i < s.Count; i++) if (s[i - 1] < 0 && s[i] >= 0) ups++;
+        return ((int)Math.Round(ups * 48000.0 / s.Count), s.Max(MathF.Abs));
     }
 
     static JsonObject Ask(Process host, string command)
@@ -114,7 +123,7 @@ static class RustServer
         Check("кнопка нажата", await Until(s => (int)s["held"]! == 1));
         Check("повтор attach отвергнут", (await phone.Attach("input", replay: phone.LastAttach)).error == "session");
 
-        var (echo, _) = await phone.Attach("spk");
+        var (echo, _) = await phone.Attach("cam");
         var big = Enumerable.Range(0, 65000).Select(i => (byte)(i * 7)).ToArray();
         // читаем одновременно с отправкой: канал, из которого не читают 3 с, сервер закрывает
         var sending = Task.Run(() => { for (int i = 0; i < 20; i++) echo!.SendFrame(2, big); });
@@ -124,6 +133,76 @@ static class RustServer
         Check("большой поток в обе стороны", same);
         echo!.Datagram(big[..1200]);
         Check("датаграмма от ПК", (await echo.ReceiveDatagram())?.AsSpan().SequenceEqual(big.AsSpan(0, 1200)) == true);
+
+        Console.WriteLine("Rust: динамик и микрофон");
+        async Task<bool> Sound(Func<JsonObject, bool> f) { for (int i = 0; i < 150; i++) { if (f(ask("sound"))) return true; await Task.Delay(20); } return false; }
+        static JsonObject Start(string mode, string codec, int channels, bool udp) => new()
+        {
+            ["t"] = "start", ["mode"] = mode, ["codec"] = codec, ["bitrate"] = 96000, ["frameMs"] = 10, ["channels"] = channels, ["transport"] = udp ? "udp" : "tcp",
+        };
+        void Alive() => phone.Send(new JsonObject { ["t"] = "ping", ["ts"] = 1 }); // замолчавший телефон отключают через 6 с
+        var (spk, _) = await phone.Attach("spk");
+        uint sid = (uint)(long)(await spk!.ReadJson("welcome"))["session"]!;
+        foreach (var (codec, channels, udp) in new[] { ("opus", 2, true), ("opus", 1, false), ("pcm", 2, false) })
+        {
+            Alive();
+            spk.SendJson(Start("speaker", codec, channels, udp));
+            var started = await spk.ReadJson("started");
+            byte id = Audio.CodecId(codec);
+            var dec = CodecFactory.CreateDecoder(id, channels);
+            var heard = new List<float>();
+            var pcm = new float[CodecFactory.MaxFrameSamples * 2];
+            var hello = new byte[Audio.HeaderSize];
+            Audio.WriteHeader(hello, Audio.TypeUdpHello, 0, 0, sid, 0, 0);
+            if (udp) spk.Datagram(hello);
+            bool order = true; uint? last = null;
+            while (heard.Count < 48000)
+            {
+                byte[] d;
+                if (udp) d = await spk.ReceiveDatagram() ?? throw new Exception("звук не пришёл");
+                else { var (k, data) = await spk.Read(); if (k != 2) continue; d = data; }
+                if (!Audio.TryParseHeader(d, out var h) || h.Session != sid || h.Codec != id || h.Channels != channels) { order = false; break; }
+                order &= last == null || h.Seq == last + 1 && h.Ts == h.Seq * 480;
+                last = h.Seq;
+                int n = dec.Decode(d.AsSpan(Audio.HeaderSize), pcm);
+                for (int i = 0; i < n; i++) heard.Add(pcm[i * channels]);
+            }
+            var (freq, peak) = Measure(heard.Skip(Math.Max(0, heard.Count - 24000)).ToList());
+            Check($"динамик: {codec}, {(channels == 2 ? "стерео" : "моно")}, {(udp ? "UDP" : "TCP")}",
+                (int?)started["channels"] == channels && order && Math.Abs(freq - 440) <= 4 && peak is > 0.45f and < 0.55f, $"{freq} Гц, пик {peak:0.00}");
+        }
+        spk.SendJson(new JsonObject { ["t"] = "ping", ["ts"] = 5 });
+        Check("звук отвечает на ping", (int?)(await spk.ReadJson("pong"))["ts"] == 5 && (string?)(await spk.ReadJson("ping"))["t"] == "ping");
+        Check("захват один на все запуски", (int?)ask("sound")["captures"] == 1);
+        spk.SendJson(new JsonObject { ["t"] = "stop" });
+        Check("остановка динамика", (string?)(await spk.ReadJson("stopped"))["reason"] == "user" && (int?)ask("sound")["captures"] == 0);
+
+        var (mic, _) = await phone.Attach("mic");
+        sid = (uint)(long)(await mic!.ReadJson("welcome"))["session"]!;
+        foreach (var (codec, channels, udp) in new[] { ("opus", 1, true), ("pcm", 1, false) })
+        {
+            Alive();
+            mic.SendJson(Start("mic", codec, channels, udp));
+            Check("микрофон запущен", (string?)(await mic.ReadJson("started"))["mode"] == "mic");
+            var enc = CodecFactory.CreateEncoder(Audio.CodecId(codec), channels, 96000, false);
+            var pcm = new float[480]; var audio = new byte[2000];
+            var clock = Stopwatch.StartNew();
+            for (uint seq = 0; seq < 120; seq++)
+            {
+                for (int i = 0; i < 480; i++) pcm[i] = MathF.Sin((seq * 480 + i) * 1000 * MathF.Tau / 48000) * 0.5f;
+                Audio.WriteHeader(audio, Audio.TypeAudio, Audio.CodecId(codec), 1, sid, seq, seq * 480);
+                var d = audio[..(Audio.HeaderSize + enc.Encode(pcm, 480, audio.AsSpan(Audio.HeaderSize)))];
+                if (udp) mic.Datagram(d); else mic.SendFrame(2, d);
+                while (clock.ElapsedMilliseconds < (seq + 1) * 10) await Task.Delay(1);
+            }
+            var got = ask("sound");
+            Check($"микрофон: {codec}, {(udp ? "UDP" : "TCP")}", Math.Abs((int)got["freq"]! - 1000) <= 12 && (float)got["peak"]! is > 0.45f and < 0.6f, got.ToJsonString());
+        }
+        mic.Dispose();
+        Check("обрыв закрывает вывод микрофона", await Sound(s => (int?)s["outputs"] == 0 && (int?)s["phones"] == 1));
+        spk.SendJson(Start("speaker", "opus", 2, false));
+        await spk.ReadJson("started");
+        Check("динамик снова слушает", (int?)ask("sound")["captures"] == 1);
 
         Console.WriteLine("Rust: просьбы и обрывы");
         phone.Send(new JsonObject { ["t"] = "state", ["fg"] = true, ["allow"] = true, ["on"] = new JsonArray("mouse"), ["hidden"] = new JsonArray("cam") });
@@ -143,6 +222,7 @@ static class RustServer
             await again.Connect("token", token);
             Check("новая сессия заменила старую", Code(await phone.Read()) == "replaced");
             Check("канал старой сессии закрыт, кнопка отпущена", await Until(s => (int)s["inputs"]! == 0 && (int)s["held"]! == 0));
+            Check("звук старой сессии остановлен", await Sound(s => (int?)s["phones"] == 0 && (int?)s["captures"] == 0));
             again.SendRaw(Proto.MakeFrame(3, new byte[40]));
             Check("подделанный кадр рвёт соединение", again.ClosedByServer());
         }

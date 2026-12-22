@@ -1,19 +1,25 @@
 //! Стенд для перекрёстной проверки: сервер на Rust, которым управляет самопроверка на C#
 //! (`dotnet run --project pc\OmniTether.Tests -- --rust <путь к test_host.exe>`).
-//! Команды приходят строками на stdin, на каждую — одна строка JSON в stdout. Ввод записывается, а не выполняется.
+//! Команды приходят строками на stdin, на каждую — одна строка JSON в stdout. Ввод записывается, а не выполняется;
+//! вместо звуковых устройств — тон 440 Гц и запись.
 
 use std::{
+    collections::VecDeque,
     io::{BufRead, Read},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use omnitether::{
     input::{Button, InputModule, Sink},
     link::{Approval, Channel, Host, Server, Session},
     settings::Settings,
+    sound::{Audio, Guard, RATE, Sink as SoundSink, SoundModule, Source},
 };
 use serde_json::{Value, json};
 
@@ -44,6 +50,77 @@ impl Sink for FakeSink {
     }
 }
 
+/// Компьютер без звуковых устройств: играет тон 440 Гц и запоминает последние полсекунды микрофона.
+#[derive(Clone, Default)]
+struct FakeAudio(Arc<Mutex<Heard>>);
+
+#[derive(Default)]
+struct Heard {
+    mic: VecDeque<f32>,
+    captures: i32,
+    outputs: i32,
+}
+
+/// Каждые 10 мс зовёт `f`, пока живо возвращённое значение.
+struct Ticker(Arc<AtomicBool>, Option<thread::JoinHandle<()>>, Box<dyn Fn() + Send>);
+impl Ticker {
+    fn start(mut f: impl FnMut() + Send + 'static, ended: impl Fn() + Send + 'static) -> Guard {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let t = thread::spawn(move || {
+            let mut next = Instant::now();
+            while !flag.load(SeqCst) {
+                f();
+                next += Duration::from_millis(10);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        Box::new(Self(stop, Some(t), Box::new(ended)))
+    }
+}
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+        let _ = self.1.take().map(|t| t.join());
+        (self.2)();
+    }
+}
+
+impl Audio for FakeAudio {
+    fn listen(&self, mut sink: SoundSink) -> Guard {
+        self.0.lock().unwrap().captures += 1;
+        let mut n = 0u64;
+        let me = self.clone();
+        let tone = move || {
+            let pcm: Vec<f32> = (n..n + 480).flat_map(|i| [(i as f64 * 440.0 * std::f64::consts::TAU / RATE as f64).sin() as f32 * 0.5; 2]).collect();
+            n += 480;
+            sink(&pcm);
+        };
+        Ticker::start(tone, move || me.0.lock().unwrap().captures -= 1)
+    }
+
+    fn play(&self, mut source: Source, _: Box<dyn FnOnce(&str) + Send>) -> Result<(String, Guard), String> {
+        self.0.lock().unwrap().outputs += 1;
+        let (me, end) = (self.clone(), self.clone());
+        let record = move || {
+            let mut pcm = [0.0; 960];
+            source(&mut pcm);
+            let mut h = me.0.lock().unwrap();
+            h.mic.extend(pcm.iter().step_by(2));
+            let extra = h.mic.len().saturating_sub(RATE / 2);
+            h.mic.drain(..extra);
+        };
+        Ok(("запись".into(), Ticker::start(record, move || end.0.lock().unwrap().outputs -= 1)))
+    }
+}
+
+impl Heard {
+    /// Частота последних полсекунды по переходам через ноль.
+    fn freq(&self) -> usize {
+        self.mic.iter().zip(self.mic.iter().skip(1)).filter(|(a, b)| **a < 0.0 && **b >= 0.0).count() * 2
+    }
+}
+
 struct Control {
     approval: Approval,
     code: String,
@@ -53,6 +130,7 @@ struct Control {
 
 struct TestHost {
     input: Arc<InputModule>,
+    sound: Arc<SoundModule>,
     control: Arc<Mutex<Control>>,
 }
 
@@ -91,7 +169,11 @@ impl Host for TestHost {
         channel != "cam" || self.control.lock().unwrap().cam
     }
     fn opened(&self, ch: Arc<Channel>) {
-        if ch.name == "input" { self.input.attach(ch) } else { echo(ch) }
+        match ch.name {
+            "input" => self.input.attach(ch),
+            "cam" => echo(ch),
+            _ => self.sound.attach(ch),
+        }
     }
     fn log(&self, text: &str) {
         eprintln!("{text}");
@@ -103,7 +185,10 @@ fn main() {
     let sink = FakeSink::default();
     let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true }));
     let input = InputModule::new(sink.clone());
-    let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), TestHost { input: input.clone(), control: control.clone() });
+    let audio = FakeAudio::default();
+    let sound = SoundModule::new(audio.clone(), Default::default());
+    let host = TestHost { input: input.clone(), sound: sound.clone(), control: control.clone() };
+    let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), host);
 
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("stdin");
@@ -136,6 +221,11 @@ fn main() {
                     .collect();
                 result = json!({"x": r.x, "y": r.y, "held": r.held, "typed": String::from_utf16_lossy(&r.typed), "inputs": input.count(),
                     "code": c.code, "windows": c.windows, "sessions": sessions});
+            }
+            "sound" => {
+                let h = audio.0.lock().unwrap();
+                let peak = h.mic.iter().fold(0f32, |m, v| m.max(v.abs()));
+                result = json!({"phones": sound.count(), "captures": h.captures, "outputs": h.outputs, "freq": h.freq(), "peak": peak});
             }
             // взаимное чтение файла настроек: C# записал, Rust прочитал и дописал
             "settings" => {
