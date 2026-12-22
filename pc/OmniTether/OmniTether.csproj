@@ -35,10 +35,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
-    <PackageReference Include="NAudio.Core" Version="2.2.1" />
-    <PackageReference Include="Concentus" Version="2.2.2" />
-    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
+    <PackageReference Include="NAudio.Core" Version="2.4.0" />
+    <PackageReference Include="Concentus" Version="2.2.3" />
+    <PackageReference Include="QRCoder" Version="1.10.0" />
   </ItemGroup>
 
   <!-- Нативные DLL камеры (native\build.ps1) вшиты в exe и распаковываются в %LOCALAPPDATA%\CamTether при запуске -->
