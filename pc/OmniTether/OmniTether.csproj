@@ -13,7 +13,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- DPI задаём манифестом: это WPF, SetHighDpiMode из WinForms здесь не работает -->
     <!-- CS0169/CS0414: в модулях остались поля и методы отдельных программ (трей, брандмауэр), которые OmniTether делает сам -->
-    <NoWarn>$(NoWarn);WFAC010;CS0169;CS0414;IDE0051</NoWarn>
+    <NoWarn>$(NoWarn);WFO0003;CS0169;CS0414;IDE0051</NoWarn>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Version>0.4.0</Version>
     <Product>OmniTether</Product>
