@@ -4,7 +4,7 @@ use std::{
     fs, io,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
 };
 
 use ring::digest::{Context, SHA256};
@@ -51,8 +51,14 @@ impl Filter {
         self.registered().is_some_and(|p| fs::read(p).is_ok_and(|d| d == self.dll))
     }
 
-    fn install(&self, dir: &Path) -> io::Result<()> {
+    /// regsvr32 только для текущего пользователя.
+    fn regsvr32(&self, args: &[&str], dll: &Path) -> io::Result<ExitStatus> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let windows = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+        Command::new(windows.join(self.system).join("regsvr32.exe")).args(args).arg(dll).creation_flags(CREATE_NO_WINDOW).status()
+    }
+
+    fn install(&self, dir: &Path) -> io::Result<()> {
         let dir = dir.join(self.folder);
         let dll = dir.join("CamTetherCam.dll");
         if !fs::read(&dll).is_ok_and(|d| d == self.dll) {
@@ -61,9 +67,7 @@ impl Filter {
             fs::write(&temp, self.dll)?;
             fs::rename(&temp, &dll)?;
         }
-        let windows = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-        let status =
-            Command::new(windows.join(self.system).join("regsvr32.exe")).args(["/s", "/n", "/i:user"]).arg(&dll).creation_flags(CREATE_NO_WINDOW).status()?;
+        let status = self.regsvr32(&["/s", "/n", "/i:user"], &dll)?;
         if !status.success() || !self.is_current() {
             return Err(io::Error::other(format!("regsvr32 ({}): {status}", self.folder)));
         }
@@ -88,4 +92,21 @@ pub fn install() -> io::Result<bool> {
         let _ = fs::remove_dir_all(old);
     }
     Ok(true)
+}
+
+/// Видят ли камеру программы.
+pub fn is_installed() -> bool {
+    FILTERS[0].registered().is_some_and(|p| p.exists())
+}
+
+/// Убрать камеру из списка камер Windows. Файлы остаются: их могут держать открытые программы.
+pub fn uninstall() -> io::Result<()> {
+    for f in &FILTERS {
+        let Some(dll) = f.registered() else { continue };
+        let status = f.regsvr32(&["/s", "/u", "/n", "/i:user"], &dll)?;
+        if f.registered().is_some() {
+            return Err(io::Error::other(format!("камера осталась в реестре: regsvr32 ({}): {status}", f.folder)));
+        }
+    }
+    Ok(())
 }

@@ -1,14 +1,13 @@
-//! Настройки камеры из `%APPDATA%\CamTether\settings.json`. Меняет их пока только версия на C#, здесь файл читается.
+//! Настройки камеры: тот же файл `%APPDATA%\CamTether\settings.json`, что и у версии на C#.
 
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
-use serde::Deserialize;
+use crate::settings::{Store, Stored};
 
-use crate::settings::read_patiently;
-
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct CamSettings {
+pub struct CamOptions {
     /// Поворот поверх того, что сообщает телефон: 0, 90, 180 или 270 по часовой.
     #[serde(rename = "UserRotation")]
     pub rotation: i32,
@@ -17,17 +16,21 @@ pub struct CamSettings {
     pub phone_standby: bool,
     /// Человек сам удалил камеру — не ставить её снова.
     pub camera_removed: bool,
+    /// Поля, о которых эта программа пока не знает, сохраняются как были.
+    #[serde(flatten)]
+    other: Map<String, Value>,
 }
 
-impl Default for CamSettings {
+impl Default for CamOptions {
     fn default() -> Self {
-        Self { rotation: 0, mirror: false, phone_standby: true, camera_removed: false }
+        Self { rotation: 0, mirror: false, phone_standby: true, camera_removed: false, other: Map::new() }
     }
 }
 
-impl CamSettings {
-    pub fn load(dir: &Path) -> Self {
-        let text = read_patiently(&dir.join("settings.json")).unwrap_or_default();
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+impl Stored for CamOptions {
+    fn fix(&mut self) {
+        self.rotation = self.rotation.rem_euclid(360) / 90 * 90;
     }
 }
+
+pub type CamSettings = Store<CamOptions>;

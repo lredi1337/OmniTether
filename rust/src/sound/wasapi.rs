@@ -164,13 +164,33 @@ fn pick(en: &IMMDeviceEnumerator, id: Option<&str>) -> Result<IMMDevice> {
     }
 }
 
+fn outputs(en: &IMMDeviceEnumerator) -> Result<Vec<IMMDevice>> {
+    // SAFETY: вызовы методов живых объектов
+    unsafe {
+        let list = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        Ok((0..list.GetCount()?).filter_map(|i| list.Item(i).ok()).collect())
+    }
+}
+
+/// Устройство вывода для списка в окне.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub is_cable: bool,
+}
+
+pub fn devices() -> Vec<Device> {
+    let _com = Com::new();
+    let Ok(en) = enumerator() else { return vec![] };
+    let cable = find_cable(&en);
+    let describe = |d: &IMMDevice| id_of(d).ok().map(|id| Device { name: name_of(d), is_cable: cable.as_ref() == Some(&id), id });
+    outputs(&en).unwrap_or_default().iter().filter_map(describe).collect()
+}
+
 /// Вход VB-Cable: «CABLE Input (VB-Audio Virtual Cable)».
 fn find_cable(en: &IMMDeviceEnumerator) -> Option<String> {
-    // SAFETY: вызовы методов живых объектов
-    let all: Vec<IMMDevice> = unsafe {
-        let list = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
-        (0..list.GetCount().ok()?).filter_map(|i| list.Item(i).ok()).collect()
-    };
+    let all = outputs(en).ok()?;
     let names: Vec<String> = all.iter().map(|d| name_of(d).to_lowercase()).collect();
     let i = ["cable input", "vb-audio"].iter().find_map(|s| names.iter().position(|n| n.contains(s)))?;
     id_of(&all[i]).ok()
@@ -556,5 +576,9 @@ impl Audio for WinAudio {
         .map_err(|e| e.to_string())?;
         let name = ready.recv().map_err(|_| "поток вывода не запустился")??;
         Ok((name, Box::new(worker)))
+    }
+
+    fn refresh(&self) {
+        self.0.changes.fetch_add(1, SeqCst);
     }
 }

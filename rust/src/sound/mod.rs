@@ -10,7 +10,7 @@ use std::{
     io,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
     thread,
     time::{Duration, Instant},
@@ -18,12 +18,12 @@ use std::{
 
 use serde_json::{Value, json};
 
-pub use settings::SoundSettings;
-pub use wasapi::WinAudio;
+pub use settings::{SoundOptions, SoundSettings};
+pub use wasapi::{Device, WinAudio, devices};
 
 use crate::{
     crypto,
-    link::{Channel, SILENCE},
+    link::{Activity, Channel, SILENCE},
     proto::{self, FRAME_JSON, FRAME_PACKET, text},
 };
 use codec::Encoder;
@@ -53,6 +53,8 @@ pub trait Audio: Send + Sync + 'static {
     fn listen(&self, sink: Sink) -> Guard;
     /// Играть микрофон телефона. Возвращает имя устройства; `failed` — вывод пропал и не восстановился.
     fn play(&self, source: Source, failed: Box<dyn FnOnce(&str) + Send>) -> Result<(String, Guard), String>;
+    /// В настройках выбрали другие устройства.
+    fn refresh(&self) {}
 }
 
 /// Параметры потока из сообщения start.
@@ -158,6 +160,8 @@ struct Phone {
     session: u32,
     out: Mutex<VecDeque<Vec<u8>>>,
     wake: Condvar,
+    /// Поток запущен.
+    on: AtomicBool,
     /// Куда класть звук микрофона.
     jitter: Mutex<Option<Arc<Mutex<Jitter>>>>,
 }
@@ -173,6 +177,19 @@ enum Stream {
     Mic { _playing: Guard },
 }
 
+/// Самый громкий сэмпл с прошлого вопроса.
+#[derive(Clone, Default)]
+struct Peak(Arc<AtomicU32>);
+impl Peak {
+    fn add(&self, pcm: &[f32]) {
+        // у неотрицательных чисел порядок битов тот же, что у самих чисел
+        self.0.fetch_max(pcm.iter().fold(0f32, |m, v| m.max(v.abs())).to_bits(), SeqCst);
+    }
+    fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, SeqCst))
+    }
+}
+
 /// Модуль «Звук».
 pub struct SoundModule {
     audio: Box<dyn Audio>,
@@ -180,23 +197,68 @@ pub struct SoundModule {
     speakers: Arc<Mutex<Vec<Speaker>>>,
     /// Общий захват для всех динамиков. Блокируется раньше `speakers`.
     capture: Mutex<Option<Guard>>,
-    phones: AtomicUsize,
+    phones: Mutex<Vec<Arc<Phone>>>,
+    /// Громкость динамика и микрофона.
+    peaks: [Peak; 2],
 }
 
 impl SoundModule {
     pub fn new(audio: impl Audio, settings: Arc<SoundSettings>) -> Arc<Self> {
-        Arc::new(Self { audio: Box::new(audio), settings, speakers: Default::default(), capture: Default::default(), phones: 0.into() })
+        Arc::new(Self {
+            audio: Box::new(audio),
+            settings,
+            speakers: Default::default(),
+            capture: Default::default(),
+            phones: Default::default(),
+            peaks: Default::default(),
+        })
     }
 
     /// Сколько каналов открыто.
     pub fn count(&self) -> usize {
-        self.phones.load(SeqCst)
+        self.phones.lock().unwrap().len()
+    }
+
+    pub fn activity(&self) -> Vec<Activity> {
+        let describe = |p: &Arc<Phone>| {
+            let (session, func, on) = (&p.channel.session, p.channel.name, p.on.load(SeqCst));
+            let ping = session.phone().rtt_ms.map(|ms| format!(" · {ms} мс")).unwrap_or_default();
+            let state = match (on, func) {
+                (false, _) => "включается…".into(),
+                (true, "spk") => format!("звук ПК играет на телефоне{ping}"),
+                (true, _) => format!("микрофон телефона передаёт на ПК{ping}"),
+            };
+            Activity { device_id: session.device_id().into(), func, on, state }
+        };
+        self.phones.lock().unwrap().iter().map(describe).collect()
+    }
+
+    /// Громкость динамика и микрофона с прошлого вопроса, от 0 до 1.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.peaks.each_ref().map(Peak::take)
+    }
+
+    /// Применить новые настройки. `capture` — поменялось то, что слушаем: начать захват заново.
+    pub fn settings_changed(&self, capture: bool) {
+        self.audio.refresh();
+        let mut running = self.capture.lock().unwrap();
+        if capture && running.take().is_some() {
+            *running = Some(self.listen());
+        }
+    }
+
+    fn listen(&self) -> Guard {
+        let (speakers, peak) = (self.speakers.clone(), self.peaks[0].clone());
+        self.audio.listen(Box::new(move |pcm| {
+            peak.add(pcm);
+            speakers.lock().unwrap().iter_mut().for_each(|s| s.push(pcm));
+        }))
     }
 
     /// Принять канал spk или mic проверенного телефона.
     pub fn attach(self: &Arc<Self>, channel: Arc<Channel>) {
         let session = u32::from_ne_bytes(crypto::random()) | 1;
-        let phone = Arc::new(Phone { channel, session, out: Default::default(), wake: Condvar::new(), jitter: Default::default() });
+        let phone = Arc::new(Phone { channel, session, out: Default::default(), wake: Condvar::new(), on: false.into(), jitter: Default::default() });
         // слабая ссылка: канал хранит обработчик, а телефон — канал
         let weak = Arc::downgrade(&phone);
         phone.channel.on_received(move |d| {
@@ -204,21 +266,24 @@ impl SoundModule {
                 p.on_audio(d);
             }
         });
-        self.phones.fetch_add(1, SeqCst);
+        self.phones.lock().unwrap().push(phone.clone());
         let (me, reader, writer) = (self.clone(), phone.clone(), phone.clone());
         let started = thread::Builder::new().name("Sound writer".into()).spawn(move || writer.write_loop()).and_then(|_| {
             thread::Builder::new().name("Sound phone".into()).spawn(move || {
                 let mut stream = None;
                 let _ = me.run(&reader, &mut stream);
                 me.stop(&reader, stream);
-                reader.close();
-                me.phones.fetch_sub(1, SeqCst);
+                me.remove(&reader);
             })
         });
         if started.is_err() {
-            phone.close();
-            self.phones.fetch_sub(1, SeqCst);
+            self.remove(&phone);
         }
+    }
+
+    fn remove(&self, phone: &Arc<Phone>) {
+        phone.close();
+        self.phones.lock().unwrap().retain(|p| !Arc::ptr_eq(p, phone));
     }
 
     fn run(&self, phone: &Arc<Phone>, stream: &mut Option<Stream>) -> io::Result<()> {
@@ -241,6 +306,7 @@ impl SoundModule {
                             match self.start(phone, &p) {
                                 Ok(s) => {
                                     *stream = Some(s);
+                                    phone.on.store(true, SeqCst);
                                     phone.send(&p.started());
                                 }
                                 Err(e) => {
@@ -270,14 +336,19 @@ impl SoundModule {
             let mut capture = self.capture.lock().unwrap();
             self.speakers.lock().unwrap().push(Speaker { phone: phone.clone(), sender });
             if capture.is_none() {
-                let speakers = self.speakers.clone();
-                *capture = Some(self.audio.listen(Box::new(move |pcm| speakers.lock().unwrap().iter_mut().for_each(|s| s.push(pcm)))));
+                *capture = Some(self.listen());
             }
             return Ok(Stream::Speaker);
         }
         let jitter = Arc::new(Mutex::new(Jitter::default()));
-        let s = self.settings.get();
-        let mut rx = Receiver::new(p, jitter.clone(), s.mic_buffer_ms as usize, s.mic_gain_db).map_err(|e| e.to_string())?;
+        let mut rx = Receiver::new(p, jitter.clone()).map_err(|e| e.to_string())?;
+        let (settings, peak) = (self.settings.clone(), self.peaks[1].clone());
+        let source = move |out: &mut [f32]| {
+            let s = settings.get();
+            rx.tune(s.mic_buffer_ms as usize, s.mic_gain_db);
+            rx.read(out);
+            peak.add(out);
+        };
         let weak = Arc::downgrade(phone);
         let failed = move |e: &str| {
             if let Some(phone) = weak.upgrade() {
@@ -285,13 +356,14 @@ impl SoundModule {
                 phone.send(&json!({"t": "error", "code": "start", "msg": e}));
             }
         };
-        let (device, playing) = self.audio.play(Box::new(move |out| rx.read(out)), Box::new(failed))?;
+        let (device, playing) = self.audio.play(Box::new(source), Box::new(failed))?;
         *phone.jitter.lock().unwrap() = Some(jitter);
         phone.log(&format!("микрофон → {device}, {}", p.describe()));
         Ok(Stream::Mic { _playing: playing })
     }
 
     fn stop(&self, phone: &Arc<Phone>, stream: Option<Stream>) {
+        phone.on.store(false, SeqCst);
         match stream {
             Some(Stream::Speaker) => {
                 let mut capture = self.capture.lock().unwrap();
@@ -409,7 +481,8 @@ mod tests {
         let p = params(codec, channels);
         let mut tx = Sender::new(p.clone(), 7).unwrap();
         let jitter = Arc::new(Mutex::new(Jitter::default()));
-        let mut rx = Receiver::new(&p, jitter.clone(), 40, 0.0).unwrap();
+        let mut rx = Receiver::new(&p, jitter.clone()).unwrap();
+        rx.tune(40, 0.0);
         let mut heard = vec![];
         for i in 0..300 {
             tx.push(&tone(480, i * 480), |d| {
@@ -452,7 +525,8 @@ mod tests {
     fn long_backlog_is_dropped() {
         let p = params("pcm", 1);
         let jitter = Arc::new(Mutex::new(Jitter::default()));
-        let mut rx = Receiver::new(&p, jitter.clone(), 40, 0.0).unwrap();
+        let mut rx = Receiver::new(&p, jitter.clone()).unwrap();
+        rx.tune(40, 0.0);
         // кадр k несёт постоянный уровень k: видно, какой кадр играет; номера переходят через ноль
         for k in 0..100u32 {
             jitter.lock().unwrap().put(k.wrapping_sub(50), &(k as i16 * 100).to_le_bytes().repeat(480));
@@ -467,7 +541,8 @@ mod tests {
     fn jitter_reorders_and_restarts() {
         let p = params("pcm", 1);
         let jitter = Arc::new(Mutex::new(Jitter::default()));
-        let mut rx = Receiver::new(&p, jitter.clone(), 20, 0.0).unwrap();
+        let mut rx = Receiver::new(&p, jitter.clone()).unwrap();
+        rx.tune(20, 0.0);
         let put = |seq: u32, v: i16| jitter.lock().unwrap().put(seq, &v.to_le_bytes().repeat(480));
         let mut level = || {
             let mut out = [0.0; 960];
@@ -492,7 +567,8 @@ mod tests {
     fn garbage_is_harmless() {
         let p = params("opus", 2);
         let jitter = Arc::new(Mutex::new(Jitter::default()));
-        let mut rx = Receiver::new(&p, jitter.clone(), 10, 0.0).unwrap();
+        let mut rx = Receiver::new(&p, jitter.clone()).unwrap();
+        rx.tune(10, 0.0);
         for seq in 0..400 {
             let junk = crypto::random::<64>();
             jitter.lock().unwrap().put(seq, &junk[..seq as usize % 65]);

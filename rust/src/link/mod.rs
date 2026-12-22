@@ -65,6 +65,16 @@ pub trait Host: Send + Sync + 'static {
     fn log(&self, text: &str);
 }
 
+/// Открытый канал функции: что показать на компьютере.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Activity {
+    pub device_id: String,
+    /// spk, mic, cam или input.
+    pub func: &'static str,
+    pub on: bool,
+    pub state: String,
+}
+
 type Times = HashMap<IpAddr, Vec<Instant>>;
 
 #[derive(Default)]
@@ -225,6 +235,10 @@ impl Server {
         *run = Some(r);
         self.log(&format!("Сервер запущен: порт {port} (TCP и UDP)"));
         Ok(())
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.run.lock().unwrap().is_some()
     }
 
     pub fn stop(&self) {
@@ -456,6 +470,12 @@ impl Server {
     /// Другие действующие подключения того же телефона.
     fn twins(&self, s: &Session) -> Vec<Arc<Session>> {
         self.sessions().into_iter().filter(|x| x.is_ready() && x.device_id() == s.device_id() && x.number != s.number).collect()
+    }
+
+    /// Функцию выключили на компьютере.
+    pub fn close_channels(&self, names: &[&str]) {
+        let channels: Vec<_> = self.state.lock().unwrap().channels.values().filter(|c| names.contains(&c.name)).cloned().collect();
+        channels.iter().for_each(|c| c.close());
     }
 
     /// Сказать телефонам, что на компьютере включили функцию: пусть откроют её канал заново.

@@ -10,7 +10,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use crate::{crypto, proto::DEFAULT_PORT, win};
@@ -18,6 +18,26 @@ use crate::{crypto, proto::DEFAULT_PORT, win};
 /// null в файле — то же, что отсутствие поля.
 pub(crate) fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+/// Настройки окна и подключения, которые меняет человек.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Options {
+    pub start_with_windows: bool,
+    pub minimize_to_tray: bool,
+    /// Для какой версии правила брандмауэра уже спрашивали и для какого exe.
+    pub firewall_asked: i64,
+    pub firewall_path: Option<String>,
+    /// Сам делать `adb reverse` телефону с отладкой по USB.
+    pub auto_adb: bool,
+    pub require_approval: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { start_with_windows: false, minimize_to_tray: true, firewall_asked: 0, firewall_path: None, auto_adb: false, require_approval: true }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,7 +49,8 @@ struct Data {
     #[serde(deserialize_with = "or_default")]
     server_id: String,
     server_name: Option<String>,
-    require_approval: bool,
+    #[serde(flatten)]
+    options: Options,
     #[serde(deserialize_with = "or_default")]
     trusted: Vec<Trusted>,
     /// Поля, о которых эта программа пока не знает, сохраняются как были.
@@ -44,7 +65,7 @@ impl Default for Data {
             port: DEFAULT_PORT.into(),
             server_id: String::new(),
             server_name: None,
-            require_approval: true,
+            options: Options::default(),
             trusted: vec![],
             other: Map::new(),
         }
@@ -173,7 +194,32 @@ impl Settings {
     }
 
     pub fn require_approval(&self) -> bool {
-        self.data.lock().unwrap().require_approval
+        self.data.lock().unwrap().options.require_approval
+    }
+
+    pub fn options(&self) -> Options {
+        self.data.lock().unwrap().options.clone()
+    }
+
+    pub fn change(&self, f: impl FnOnce(&mut Options)) {
+        let mut d = self.data.lock().unwrap();
+        f(&mut d.options);
+        self.save(&d);
+    }
+
+    pub fn set_port(&self, port: u16) {
+        let mut d = self.data.lock().unwrap();
+        d.port = port.into();
+        self.save(&d);
+    }
+
+    pub fn set_enabled(&self, module: &str, on: bool) {
+        let mut d = self.data.lock().unwrap();
+        d.disabled_modules.retain(|m| m != module);
+        if !on {
+            d.disabled_modules.push(module.into());
+        }
+        self.save(&d);
     }
 
     /// Модули: sound, cam, input.
@@ -214,12 +260,31 @@ impl Settings {
         }
     }
 
+    /// Id, имя и время последнего подключения; недавние — первыми.
+    pub fn trusted(&self) -> Vec<(String, String, String)> {
+        let mut all: Vec<_> = self.data.lock().unwrap().trusted.iter().map(|t| (t.id.clone(), t.name.clone(), t.last_seen.clone())).collect();
+        all.sort_by(|a, b| b.2.cmp(&a.2));
+        all
+    }
+
+    pub fn forget(&self, id: &str) {
+        let mut d = self.data.lock().unwrap();
+        d.trusted.retain(|t| t.id != id);
+        self.save(&d);
+    }
+
     // ── одноразовый ключ из QR-кода: только в памяти, сгорает при первом сопряжении ──
 
     pub fn begin_pairing(&self, how_long: Duration) -> String {
         let key = crypto::hex(&crypto::random::<12>());
         *self.pairing.lock().unwrap() = Pairing { key: key.clone(), until: Some(Instant::now() + how_long) };
         key
+    }
+
+    /// Окно с QR-кодом закрыто: у телефона остаётся немного времени, чтобы успеть подключиться.
+    pub fn shorten_pairing(&self, left: Duration) {
+        let mut p = self.pairing.lock().unwrap();
+        p.until = p.until.map(|t| t.min(Instant::now() + left));
     }
 
     pub fn pairing_key(&self) -> Option<String> {
@@ -239,18 +304,74 @@ impl Settings {
 
     fn save(&self, d: &Data) {
         let Some(file) = &self.file else { return };
-        let json = serde_json::to_vec_pretty(d).expect("настройки всегда представимы в JSON");
-        let mut result = Ok(());
-        for _ in 0..6 {
-            result = write_durable(file, &json);
-            if result.is_ok() {
-                let _ = write_durable(&with_suffix(file, ".bak"), &json);
-                break;
-            }
-            sleep(Duration::from_millis(50)); // файл на миг занял антивирус
+        if save_json(file, d) {
+            let _ = fs::copy(file, with_suffix(file, ".bak"));
         }
-        if let Err(e) = result {
-            eprintln!("Настройки не сохранились: {e}");
+    }
+}
+
+static SAVE_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Почему настройки не сохранились; каждая ошибка возвращается один раз.
+pub fn take_save_error() -> Option<String> {
+    SAVE_ERROR.lock().unwrap().take()
+}
+
+fn save_json(file: &Path, data: &impl Serialize) -> bool {
+    let json = serde_json::to_vec_pretty(data).expect("настройки всегда представимы в JSON");
+    let mut left = 6;
+    loop {
+        match write_durable(file, &json) {
+            Ok(()) => return true,
+            Err(_) if left > 1 => sleep(Duration::from_millis(50)), // файл на миг занял антивирус
+            Err(e) => {
+                *SAVE_ERROR.lock().unwrap() = Some(format!("{}: {e}", file.display()));
+                return false;
+            }
+        }
+        left -= 1;
+    }
+}
+
+/// Настройки одной функции: `settings.json` в своей папке, тот же, что у версии на C#. `default()` — только в памяти.
+#[derive(Default)]
+pub struct Store<T> {
+    data: Mutex<T>,
+    /// Держится всё сохранение, чтобы чтение не ждало диска.
+    saving: Mutex<()>,
+    /// None — не писать: проверка или файл не удалось прочитать.
+    file: Option<PathBuf>,
+}
+
+/// Привести прочитанное к допустимым значениям.
+pub trait Stored: Clone + Default + Serialize + DeserializeOwned {
+    fn fix(&mut self) {}
+}
+
+impl<T: Stored> Store<T> {
+    pub fn load(dir: &Path) -> Self {
+        let file = dir.join("settings.json");
+        let (mut data, keep) = match read_patiently(&file) {
+            Ok(text) => serde_json::from_str::<T>(text.trim_start_matches('\u{feff}')).map_or_else(|_| (T::default(), false), |d| (d, true)),
+            Err(e) => (T::default(), e.kind() == io::ErrorKind::NotFound),
+        };
+        data.fix();
+        Self { data: data.into(), saving: Default::default(), file: keep.then_some(file) }
+    }
+
+    pub fn get(&self) -> T {
+        self.data.lock().unwrap().clone()
+    }
+
+    pub fn update(&self, f: impl FnOnce(&mut T)) {
+        let _one = self.saving.lock().unwrap();
+        let data = {
+            let mut d = self.data.lock().unwrap();
+            f(&mut d);
+            d.clone()
+        };
+        if let Some(file) = &self.file {
+            save_json(file, &data);
         }
     }
 }
@@ -267,7 +388,7 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     s.into()
 }
 
-pub(crate) fn read_patiently(p: &Path) -> io::Result<String> {
+fn read_patiently(p: &Path) -> io::Result<String> {
     let mut left = 10;
     loop {
         match fs::read(p) {
@@ -281,7 +402,7 @@ pub(crate) fn read_patiently(p: &Path) -> io::Result<String> {
     }
 }
 
-pub(crate) fn write_durable(p: &Path, data: &[u8]) -> io::Result<()> {
+fn write_durable(p: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir)?;
     }

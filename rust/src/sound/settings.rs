@@ -1,19 +1,13 @@
 //! Настройки звука: тот же файл `%APPDATA%\SoundTether\settings.json`, что и у версии на C#.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::settings::{or_default, read_patiently, write_durable};
+use crate::settings::{Store, Stored, or_default};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub(super) struct Data {
+pub struct SoundOptions {
     /// Чей звук слушать. None — устройство вывода по умолчанию.
     pub loopback_device_id: Option<String>,
     /// Куда выводить микрофон телефона. None — VB-Cable, а без него устройство по умолчанию.
@@ -34,7 +28,7 @@ pub(super) struct Data {
     other: Map<String, Value>,
 }
 
-impl Default for Data {
+impl Default for SoundOptions {
     fn default() -> Self {
         Self {
             loopback_device_id: None,
@@ -51,44 +45,15 @@ impl Default for Data {
     }
 }
 
-/// `default()` — только в памяти.
-#[derive(Default)]
-pub struct SoundSettings {
-    data: Mutex<Data>,
-    /// None — не писать: проверка или файл не удалось прочитать.
-    file: Option<PathBuf>,
-}
-
-impl SoundSettings {
-    pub fn load(dir: &Path) -> Self {
-        let file = dir.join("settings.json");
-        let (mut data, keep) = match read_patiently(&file) {
-            Ok(text) => match serde_json::from_str::<Data>(text.trim_start_matches('\u{feff}')) {
-                Ok(d) => (d, true),
-                Err(_) => (Data::default(), false),
-            },
-            Err(e) => (Data::default(), e.kind() == io::ErrorKind::NotFound),
-        };
-        data.mic_buffer_ms = data.mic_buffer_ms.clamp(10, 500);
-        data.mic_gain_db = data.mic_gain_db.clamp(-20.0, 30.0);
-        data.restore_mute_device_ids.extend(data.restore_mute_device_id.take());
-        Self { data: data.into(), file: keep.then_some(file) }
-    }
-
-    pub(super) fn get(&self) -> Data {
-        self.data.lock().unwrap().clone()
-    }
-
-    pub(super) fn update(&self, f: impl FnOnce(&mut Data)) {
-        let mut d = self.data.lock().unwrap();
-        f(&mut d);
-        let Some(file) = &self.file else { return };
-        let json = serde_json::to_vec_pretty(&*d).expect("настройки всегда представимы в JSON");
-        if let Err(e) = write_durable(file, &json) {
-            eprintln!("Настройки звука не сохранились: {e}");
-        }
+impl Stored for SoundOptions {
+    fn fix(&mut self) {
+        self.mic_buffer_ms = self.mic_buffer_ms.clamp(10, 500);
+        self.mic_gain_db = self.mic_gain_db.clamp(-20.0, 30.0);
+        self.restore_mute_device_ids.extend(self.restore_mute_device_id.take());
     }
 }
+
+pub type SoundSettings = Store<SoundOptions>;
 
 #[cfg(test)]
 mod tests {

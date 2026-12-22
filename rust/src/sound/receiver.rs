@@ -129,21 +129,26 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
-    pub fn new(p: &Params, jitter: Arc<Mutex<Jitter>>, target_ms: usize, gain_db: f32) -> opus::Result<Self> {
+    pub fn new(p: &Params, jitter: Arc<Mutex<Jitter>>) -> opus::Result<Self> {
         Ok(Self {
             jitter,
             dec: Decoder::new(p)?,
             channels: p.channels,
             fifo: VecDeque::new(),
             frame: p.frame_samples(),
-            target_ms,
-            gain: 10f32.powf(gain_db / 20.0),
+            target_ms: 40,
+            gain: 1.0,
             playing: false,
             invented: 0,
             frac: 0.0,
             fade: 0.0,
             drift: NO_DRIFT,
         })
+    }
+
+    /// Сколько звука копить и насколько усиливать.
+    pub fn tune(&mut self, target_ms: usize, gain_db: f32) {
+        (self.target_ms, self.gain) = (target_ms, 10f32.powf(gain_db / 20.0));
     }
 
     /// Сколько звука накоплено, в сэмплах.

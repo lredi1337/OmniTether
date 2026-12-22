@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ pub use inject::{Button, Desktop, Input, Sink, WinInput};
 
 use crate::{
     crypto,
-    link::{Channel, SILENCE},
+    link::{Activity, Channel, SILENCE},
     proto::{self, FRAME_JSON, FRAME_PACKET, text},
 };
 
@@ -31,6 +32,8 @@ struct Phone {
     channel: Arc<Channel>,
     input: Input,
     udp_packets: AtomicU64,
+    /// Когда телефон последний раз двигал мышь или нажимал клавиши.
+    used: Mutex<Option<Instant>>,
 }
 
 /// Модуль «Мышь и клавиатура»: телефоны, которые сейчас управляют компьютером.
@@ -49,9 +52,18 @@ impl InputModule {
         self.phones.lock().unwrap().len()
     }
 
+    pub fn activity(&self) -> Vec<Activity> {
+        let describe = |p: &Arc<Phone>| {
+            let busy = p.used.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+            let state = if busy { "управляет" } else { "подключены" };
+            Activity { device_id: p.channel.session.device_id().into(), func: "input", on: true, state: state.into() }
+        };
+        self.phones.lock().unwrap().iter().map(describe).collect()
+    }
+
     /// Принять канал проверенного телефона.
     pub fn attach(self: &Arc<Self>, channel: Arc<Channel>) {
-        let phone = Arc::new(Phone { input: Input::new(self.desk.clone()), udp_packets: 0.into(), channel });
+        let phone = Arc::new(Phone { input: Input::new(self.desk.clone()), udp_packets: 0.into(), used: None.into(), channel });
         // слабая ссылка: канал хранит обработчик, а телефон — канал
         let weak = Arc::downgrade(&phone);
         phone.channel.on_received(move |d| {
@@ -122,6 +134,7 @@ impl Phone {
         if !a.is_finite() || !b.is_finite() {
             return false;
         }
+        self.touch();
         match kind {
             TYPE_MOVE => self.input.move_by(a, b),
             TYPE_SCROLL => self.input.scroll(a, b),
@@ -130,8 +143,15 @@ impl Phone {
         true
     }
 
+    fn touch(&self) {
+        *self.used.lock().unwrap() = Some(Instant::now());
+    }
+
     /// Ok(false) — разговор окончен.
     fn on_message(&self, o: &Value) -> io::Result<bool> {
+        if text(o, "t") != "ping" {
+            self.touch();
+        }
         match text(o, "t") {
             "ping" => self.send(&json!({"t": "pong", "ts": o["ts"], "udp": self.udp_packets.load(Relaxed)}))?,
             "bye" => return Ok(false),

@@ -3,6 +3,7 @@
 mod decoder;
 mod install;
 mod output;
+mod preview;
 mod settings;
 mod video;
 
@@ -19,13 +20,14 @@ use std::{
 use serde_json::{Value, json};
 
 pub use decoder::{Decoder, Frame};
-pub use install::install;
+pub use install::{install, is_installed, uninstall};
 pub use output::SharedCamera;
-pub use settings::CamSettings;
+pub use preview::Picture;
+pub use settings::{CamOptions, CamSettings};
 
 use crate::{
     crypto,
-    link::{Channel, SILENCE},
+    link::{Activity, Channel, SILENCE},
     proto::{self, FRAME_JSON, flag, text},
 };
 use video::{Assembler, Video};
@@ -61,6 +63,34 @@ struct Stream {
     on: bool,
     size: (u32, u32),
     view: View,
+    standby: bool,
+    front: bool,
+    has_front: bool,
+    has_torch: bool,
+    torch: bool,
+    /// Почему телефон не снимает.
+    error: Option<String>,
+}
+
+/// Состояние камеры телефона для окна.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    pub device_id: String,
+    pub device: String,
+    /// Этот телефон сейчас и есть камера.
+    pub active: bool,
+    pub on: bool,
+    /// Кадры действительно идут.
+    pub live: bool,
+    pub standby: bool,
+    pub size: (u32, u32),
+    pub fps: f64,
+    pub mbit: f64,
+    pub front: bool,
+    pub has_front: bool,
+    pub has_torch: bool,
+    pub torch: bool,
+    pub error: Option<String>,
 }
 
 struct Phone {
@@ -80,20 +110,130 @@ struct State {
     watching: bool,
 }
 
+/// Предпросмотр в окне программы.
+#[derive(Default)]
+struct Preview {
+    /// Наибольший размер картинки; None — окно её не показывает.
+    room: Option<(usize, usize)>,
+    picture: Option<Arc<Picture>>,
+    drawn: Option<Instant>,
+}
+
 pub struct CamModule {
     screen: Box<dyn Screen>,
-    settings: CamSettings,
+    pub settings: CamSettings,
     state: Mutex<State>,
+    preview: Mutex<Preview>,
 }
 
 impl CamModule {
     pub fn new(screen: impl Screen, settings: CamSettings) -> Arc<Self> {
-        Arc::new(Self { screen: Box::new(screen), settings, state: Default::default() })
+        Arc::new(Self { screen: Box::new(screen), settings, state: Default::default(), preview: Default::default() })
     }
 
     /// Сколько каналов открыто.
     pub fn count(&self) -> usize {
         self.state.lock().unwrap().phones.len()
+    }
+
+    pub fn shots(&self) -> Vec<Shot> {
+        let describe = |p: &Arc<Phone>| {
+            let s = p.stream.lock().unwrap();
+            let (live, fps, mbit) = p.video.stats();
+            let session = &p.channel.session;
+            Shot {
+                device_id: session.device_id().into(),
+                device: session.device().into(),
+                active: p.active.load(SeqCst),
+                on: s.on,
+                live: s.on && live,
+                standby: s.standby,
+                size: s.size,
+                fps,
+                mbit,
+                front: s.front,
+                has_front: s.has_front,
+                has_torch: s.has_torch,
+                torch: s.torch,
+                error: s.error.clone(),
+            }
+        };
+        self.state.lock().unwrap().phones.iter().map(describe).collect()
+    }
+
+    pub fn activity(&self) -> Vec<Activity> {
+        let describe = |s: Shot| {
+            let mut state: String = match &s {
+                Shot { live: true, active: true, .. } => "в эфире".into(),
+                Shot { live: true, .. } => "снимает".into(),
+                Shot { on: true, standby: true, .. } => "ждёт: камеру не открыла ни одна программа".into(),
+                Shot { on: true, .. } => "включается…".into(),
+                _ => s.error.unwrap_or_else(|| "на паузе".into()),
+            };
+            if s.live {
+                state += &format!(" · {}×{}, {:.0} к/с", s.size.0, s.size.1, s.fps);
+            }
+            Activity { device_id: s.device_id, func: "cam", on: s.on, state }
+        };
+        self.shots().into_iter().map(describe).collect()
+    }
+
+    fn with_active(&self, f: impl FnOnce(&Phone) + Send + 'static) {
+        let active = self.state.lock().unwrap().phones.iter().find(|p| p.active.load(SeqCst)).cloned();
+        if let Some(p) = active {
+            // телефон, который перестал читать, не должен задерживать окно
+            let _ = thread::Builder::new().name("Cam request".into()).spawn(move || f(&p));
+        }
+    }
+
+    /// Основная или фронтальная камера.
+    pub fn switch_camera(&self) {
+        self.with_active(|p| {
+            let facing = if p.stream.lock().unwrap().front { "back" } else { "front" };
+            p.send(&json!({"t": "cam", "facing": facing}));
+        });
+    }
+
+    pub fn switch_torch(&self) {
+        self.with_active(|p| {
+            let on = !p.stream.lock().unwrap().torch;
+            p.send(&json!({"t": "torch", "on": on}));
+        });
+    }
+
+    /// Показывать в виртуальной камере этот телефон.
+    pub fn make_active(&self, device_id: &str) {
+        let st = self.state.lock().unwrap();
+        for p in &st.phones {
+            p.active.store(p.channel.session.device_id() == device_id, SeqCst);
+        }
+        self.choose(&st.phones);
+    }
+
+    /// Окно показывает предпросмотр не больше такого размера; None — не показывает. Пока показывает, телефон снимает.
+    pub fn set_preview(&self, room: Option<(usize, usize)>) {
+        let mut p = self.preview.lock().unwrap();
+        if p.room != room {
+            *p = Preview { room, ..Preview::default() };
+        }
+    }
+
+    pub fn preview(&self) -> Option<Arc<Picture>> {
+        self.preview.lock().unwrap().picture.clone()
+    }
+
+    fn draw_preview(&self, f: &Frame, view: View) {
+        let room = {
+            let mut p = self.preview.lock().unwrap();
+            let Some(room) = p.room.filter(|_| p.drawn.is_none_or(|t| t.elapsed() > Duration::from_millis(60))) else { return };
+            p.drawn = Some(Instant::now());
+            room
+        };
+        let picture = Arc::new(Picture::draw(f, view, room));
+        let mut p = self.preview.lock().unwrap();
+        if p.room == Some(room) {
+            p.picture = Some(picture);
+        }
     }
 
     /// Принять канал cam проверенного телефона.
@@ -174,8 +314,13 @@ impl CamModule {
                 s.size = size;
                 s.view.fps = int("fps").clamp(1, 120) as u32;
             }
-            s.view.rotation = (int("rot").rem_euclid(360) / 90 + self.settings.rotation.rem_euclid(360) / 90) % 4 * 90;
-            s.view.mirror = flag(o, "mirror") ^ self.settings.mirror;
+            s.view.rotation = int("rot").rem_euclid(360) / 90 * 90;
+            s.view.mirror = flag(o, "mirror");
+            s.standby = flag(o, "standby");
+            s.front = text(o, "cam") == "front";
+            s.has_front = proto::list(o, "cams").iter().any(|c| c == "front");
+            (s.has_torch, s.torch) = (flag(o, "hasTorch"), flag(o, "torch"));
+            s.error = proto::trim(text(o, "err"), 160).filter(|_| !on);
             std::mem::replace(&mut s.on, on)
         };
         if on != was {
@@ -203,6 +348,7 @@ impl CamModule {
         }
         self.screen.set_starting(current.is_some());
         if current.is_none() {
+            self.preview.lock().unwrap().picture = None;
             self.screen.idle();
         }
     }
@@ -220,10 +366,10 @@ impl CamModule {
                 }
                 st.phones.clone()
             };
-            if self.screen.last_read().is_some_and(|d| d < Duration::from_millis(1500)) {
+            if self.preview.lock().unwrap().room.is_some() || self.screen.last_read().is_some_and(|d| d < Duration::from_millis(1500)) {
                 wanted = Instant::now();
             }
-            let demand = !self.settings.phone_standby || wanted.elapsed() < KEEP_ON;
+            let demand = !self.settings.get().phone_standby || wanted.elapsed() < KEEP_ON;
             // никто ещё не сообщил о камере — не гасим её, иначе она включится, погаснет и включится снова
             let nobody = !phones.iter().any(|p| p.active.load(SeqCst));
             for p in phones {
@@ -239,8 +385,12 @@ impl CamModule {
         let size = || phone.stream.lock().unwrap().size;
         let show = |f: &Frame| {
             if phone.active.load(SeqCst) {
-                let view = phone.stream.lock().unwrap().view;
+                let mut view = phone.stream.lock().unwrap().view;
+                let mine = self.settings.get();
+                view.rotation = (view.rotation + mine.rotation) % 360;
+                view.mirror ^= mine.mirror;
                 self.screen.show(f, view);
+                self.draw_preview(f, view);
             }
         };
         phone.video.run(size, show, || phone.ask_keyframe(), |e| phone.log(e));

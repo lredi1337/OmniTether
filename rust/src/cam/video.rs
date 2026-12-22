@@ -72,7 +72,11 @@ struct Queue {
 
 struct Rate {
     frames: u32,
+    bytes: usize,
     since: Instant,
+    /// Кадров и мегабит в секунду за прошлый промежуток.
+    shown: (f64, f64),
+    last: Option<Instant>,
 }
 
 pub struct Video {
@@ -83,13 +87,18 @@ pub struct Video {
 
 impl Default for Video {
     fn default() -> Self {
-        Self { queue: Default::default(), wake: Condvar::new(), rate: Rate { frames: 0, since: Instant::now() }.into() }
+        Self {
+            queue: Default::default(),
+            wake: Condvar::new(),
+            rate: Rate { frames: 0, bytes: 0, since: Instant::now(), shown: (0.0, 0.0), last: None }.into(),
+        }
     }
 }
 
 impl Video {
     /// true — декодер безнадёжно отстал, нужен ключевой кадр.
     pub fn push(&self, u: Unit) -> bool {
+        self.rate.lock().unwrap().bytes += u.data.len();
         let mut q = self.queue.lock().unwrap();
         let late = !u.key && (q.units.len() >= MAX_QUEUE || q.bytes + u.data.len() > MAX_QUEUE_BYTES);
         // ключевой кадр делает ненужным всё, что было до него
@@ -114,9 +123,16 @@ impl Video {
     /// Кадров в секунду с прошлого вопроса.
     pub fn take_fps(&self) -> f64 {
         let mut r = self.rate.lock().unwrap();
-        let fps = f64::from(r.frames) / r.since.elapsed().as_secs_f64().max(0.001);
-        *r = Rate { frames: 0, since: Instant::now() };
-        (fps * 10.0).round() / 10.0
+        let secs = r.since.elapsed().as_secs_f64().max(0.001);
+        r.shown = ((f64::from(r.frames) / secs * 10.0).round() / 10.0, r.bytes as f64 * 8e-6 / secs);
+        (r.frames, r.bytes, r.since) = (0, 0, Instant::now());
+        r.shown.0
+    }
+
+    /// Идут ли кадры, сколько их в секунду и сколько это мегабит.
+    pub fn stats(&self) -> (bool, f64, f64) {
+        let r = self.rate.lock().unwrap();
+        (r.last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)), r.shown.0, r.shown.1)
     }
 
     /// Следующий кадр и признак потерь перед ним; `Err` — пора заканчивать, `Ok(None)` — давно тихо.
@@ -168,7 +184,10 @@ impl Video {
             }
             let Some((d, _)) = &mut decoder else { continue };
             let result = d.decode(&unit.data, unit.pts_us, |f| {
-                self.rate.lock().unwrap().frames += 1;
+                let mut r = self.rate.lock().unwrap();
+                r.frames += 1;
+                r.last = Some(Instant::now());
+                drop(r);
                 show(f);
             });
             wait_key = result.is_err();
