@@ -1,4 +1,4 @@
-//! Настройки камеры: тот же файл `%APPDATA%\CamTether\settings.json`, что и у версии на C#.
+//! Настройки камеры: тот же файл `%APPDATA%\CamTether\settings.json`, что у прежних версий.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

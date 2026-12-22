@@ -45,6 +45,7 @@ For the microphone, install VB-Cable and select **CABLE Output** in your app. Fo
 
 - The new Teams, the Windows Camera app and programs running as administrator do not see the camera. Teams works in a browser.
 - Audio and video are not synchronised when the camera and microphone are used together.
+- The Windows app does not work with screen readers yet.
 - There is no iPhone, macOS or Linux version.
 
 ## Development

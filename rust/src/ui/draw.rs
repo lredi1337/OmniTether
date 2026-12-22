@@ -15,7 +15,7 @@ use windows_sys::Win32::{
 
 pub type Color = u32;
 
-/// Цвета в виде 0xRRGGBB, те же, что в версии на C#.
+/// Цвета в виде 0xRRGGBB.
 pub mod color {
     use super::Color;
     pub const BG: Color = 0x0E0F11;

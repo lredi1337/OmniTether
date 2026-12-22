@@ -1,10 +1,6 @@
-# .NET
-pc/**/bin/
-pc/**/obj/
-pc/publish/
+# Windows
+rust/target/
 out/
-*_wpftmp.csproj
-*.user
 .vs/
 
 # Android
@@ -31,4 +27,3 @@ native/obj/
 
 # прочее
 .shots/
-rust/target/

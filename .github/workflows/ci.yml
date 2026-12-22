@@ -20,35 +20,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-      # DLL камеры и кодека вшиваются в exe, поэтому собираются первыми
-      - name: Камера и кодек
+      # DLL камеры вшивается в exe, поэтому собирается первой
+      - name: Виртуальная камера
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File native\build.ps1
-      - name: Сборка
-        run: dotnet build pc\OmniTether.sln -c Release
-      # на серверах GitHub нет звуковых устройств
-      - name: Самопроверка
-        run: dotnet run --project pc\OmniTether.Tests -c Release -- --no-audio
-      - name: Rust — стиль и тесты
+      - name: Стиль и тесты
         shell: bash
         working-directory: rust
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          cargo build --locked --release --bins --examples
-      # «телефон» из самопроверки C# против сервера на Rust
-      - name: Rust — перекрёстная проверка
-        run: dotnet run --project pc\OmniTether.Tests -c Release -- --rust rust\target\release\examples\test_host.exe
       - name: Готовый exe
-        run: dotnet publish pc\OmniTether\OmniTether.csproj -c Release -p:SelfContained=true -o out
+        working-directory: rust
+        run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with:
           name: OmniTether-exe
-          path: out/OmniTether.exe
+          path: rust/target/release/OmniTether.exe
           retention-days: 14
 
   android:

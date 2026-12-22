@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "OmniTether для Windows: телефон как звук, камера, мышь и клавиатура компьютера"
 
+[[bin]]
+name = "OmniTether"
+path = "src/main.rs"
+
 [dependencies]
 base64 = "0.23.1"
 opus = "0.4.0"

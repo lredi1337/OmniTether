@@ -50,7 +50,7 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// С этим параметром программа запускается сразу в трей.
 pub const MINIMIZED: &str = "--minimized";
 
-/// Запускать программу вместе с Windows. Запись общая с версией на C#: действует та, что записана последней.
+/// Запускать программу вместе с Windows. Запись та же, что у прежних версий.
 pub fn set_autostart(on: bool) -> std::io::Result<()> {
     set_run_value(RUN_KEY, on.then(|| format!("\"{}\" {MINIMIZED}", exe_path())))
 }

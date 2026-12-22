@@ -1,4 +1,4 @@
-//! Общие настройки: тот же файл `%APPDATA%\OmniTether\settings.json`, что и у версии на C#.
+//! Общие настройки: тот же файл `%APPDATA%\OmniTether\settings.json`, что у прежних версий.
 
 use std::{
     fs::{self, File},
@@ -333,7 +333,7 @@ fn save_json(file: &Path, data: &impl Serialize) -> bool {
     }
 }
 
-/// Настройки одной функции: `settings.json` в своей папке, тот же, что у версии на C#. `default()` — только в памяти.
+/// Настройки одной функции: `settings.json` в своей папке. `default()` — только в памяти.
 #[derive(Default)]
 pub struct Store<T> {
     data: Mutex<T>,
@@ -352,7 +352,13 @@ impl<T: Stored> Store<T> {
     pub fn load(dir: &Path) -> Self {
         let file = dir.join("settings.json");
         let (mut data, keep) = match read_patiently(&file) {
-            Ok(text) => serde_json::from_str::<T>(text.trim_start_matches('\u{feff}')).map_or_else(|_| (T::default(), false), |d| (d, true)),
+            Ok(text) => serde_json::from_str::<T>(text.trim_start_matches('\u{feff}')).map_or_else(
+                |_| {
+                    let _ = fs::copy(&file, with_suffix(&file, ".bad"));
+                    (T::default(), true)
+                },
+                |d| (d, true),
+            ),
             Err(e) => (T::default(), e.kind() == io::ErrorKind::NotFound),
         };
         data.fix();

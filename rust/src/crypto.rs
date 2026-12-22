@@ -253,7 +253,7 @@ impl DatagramCipher {
 mod tests {
     use super::*;
 
-    /// Те же векторы, что в тестах C# и в LinkCryptoTest на Android.
+    /// Те же векторы, что в LinkCryptoTest на Android. Расхождение — телефон и компьютер не договорятся.
     #[test]
     fn vectors() {
         use std::array::from_fn;
@@ -268,6 +268,8 @@ mod tests {
         assert_eq!(hex(&k.chan), "d8f52b8a34e6825e31f7dd28222c41339ba861b66c367a5e7f019decfbdb1009");
         assert_eq!(hex(&k.proof), "a8b6b85580af655f61e595768dc21e5a2c13b151bebb0cadfd75b3198f4a9da6");
         assert_eq!(k.sas, "405 734");
+        let new = derive(&dh, "new", "", &th);
+        assert_eq!((&hex(&new.c2s)[..], &new.sas[..]), ("b2a9d26c6281ff551791d47849b30310134e7d6a972782cab4a00c6f9fabd88f", "696 567"));
         let ck = derive_channel(&key, "spk", &key[..16], &ns);
         assert_eq!(hex(&ck.c2s), "bcec8f82a76ff581d99d177f4861a7c0a17951c459ddefc16c6000ea4d23c3d1");
         assert_eq!(hex(&ck.udp_s2c), "0e817f210eee8becb30eb9acf2b631765be3f2be2ff84e696a65283dd7251625");

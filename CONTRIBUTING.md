@@ -9,12 +9,12 @@
 2. Запустите проверки:
 
    ```powershell
-   dotnet run --project pc\OmniTether.Tests
-   cd android; .\gradlew.bat testDebugUnitTest
+   cd rust; cargo fmt --check; cargo clippy --all-targets; cargo test
+   cd ..\android; .\gradlew.bat testDebugUnitTest
    ```
 
 3. Если меняется протокол, обновите [его описание](protocol/PROTOCOL.md) и обе стороны, Windows и Android.
-   Тестовые векторы шифрования в `OmniTether.Tests` и `LinkCryptoTest` должны совпадать.
+   Тестовые векторы шифрования в `rust/src/crypto.rs` и `LinkCryptoTest` должны совпадать.
 4. Напишите, на каком телефоне и версии Windows вы проверили изменение.
 
 Не добавляйте в репозиторий ключи подписи, `local.properties` и готовые exe, dll и apk.

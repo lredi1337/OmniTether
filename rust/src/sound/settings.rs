@@ -1,4 +1,4 @@
-//! Настройки звука: тот же файл `%APPDATA%\SoundTether\settings.json`, что и у версии на C#.
+//! Настройки звука: тот же файл `%APPDATA%\SoundTether\settings.json`, что у прежних версий.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -75,10 +75,11 @@ mod tests {
         let v: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!((&v["Port"], &v["RestoreMuteDeviceId"]), (&59110.into(), &Value::Null));
 
-        // испорченный файл не затираем: его разберёт версия на C#
+        // испорченный файл не мешает сохранять дальше, а его копия остаётся
         fs::write(&file, "{").unwrap();
         SoundSettings::load(&dir).update(|d| d.mic_gain_db = 1.0);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+        assert_eq!(SoundSettings::load(&dir).get().mic_gain_db, 1.0);
+        assert_eq!(fs::read_to_string(dir.join("settings.json.bad")).unwrap(), "{");
         fs::remove_dir_all(dir).unwrap();
     }
 }

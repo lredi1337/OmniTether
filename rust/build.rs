@@ -8,6 +8,8 @@ fn main() {
     // без манифеста, то есть в тестах, Windows подставляет старую comctl32, где нет нужных функций
     println!("cargo:rustc-link-arg=/DELAYLOAD:comctl32.dll");
     println!("cargo:rustc-link-arg=delayimp.lib");
+    // comctl32 нужна только самой программе, а не тестам
+    println!("cargo:rustc-link-arg=/IGNORE:4199");
 
     let version = env!("CARGO_PKG_VERSION");
     let macros = [format!("VERSION_TEXT=\"{version}\""), format!("VERSION_NUMBERS={},0", version.replace('.', ","))];

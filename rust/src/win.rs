@@ -20,7 +20,7 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// Местное время без пояса: так его читает и показывает версия на C#.
+/// Местное время без пояса: так оно записано и в файлах прежних версий.
 pub fn now_iso() -> String {
     // SAFETY: функция только заполняет переданную структуру из чисел
     let t = unsafe {
@@ -35,7 +35,7 @@ pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
-/// Та же добавка, что в версии на C#: файлы настроек взаимно читаются.
+/// Та же добавка, что в прежних версиях: иначе сохранённые ключи телефонов не прочитать.
 const ENTROPY: &[u8] = b"CamTether trusted token v1";
 
 fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {

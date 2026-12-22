@@ -1,12 +1,9 @@
-//! Стенд для перекрёстной проверки: сервер на Rust, которым управляет самопроверка на C#
-//! (`dotnet run --project pc\OmniTether.Tests -- --rust <путь к test_host.exe>`).
-//! Команды приходят строками на stdin, на каждую — одна строка JSON в stdout. Ввод записывается, а не выполняется;
-//! вместо звуковых устройств — тон 440 Гц и запись.
+//! Компьютер без мыши, звука и камеры: ввод записывается, а не выполняется, вместо звуковых устройств — тон 440 Гц и запись.
 
 use std::{
     collections::VecDeque,
-    io::{BufRead, Read},
-    path::Path,
+    io::Read,
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -22,18 +19,17 @@ use omnitether::{
     settings::Settings,
     sound::{Audio, Guard, RATE, Sink as SoundSink, SoundModule, Source},
 };
-use serde_json::{Value, json};
 
 #[derive(Default)]
-struct Record {
-    x: i32,
-    y: i32,
-    held: i32,
-    typed: Vec<u16>,
+pub struct Record {
+    pub x: i32,
+    pub y: i32,
+    pub held: i32,
+    pub typed: Vec<u16>,
 }
 
 #[derive(Clone, Default)]
-struct FakeSink(Arc<Mutex<Record>>);
+pub struct FakeSink(pub Arc<Mutex<Record>>);
 
 impl Sink for FakeSink {
     fn move_by(&self, dx: i32, dy: i32) {
@@ -53,13 +49,13 @@ impl Sink for FakeSink {
 
 /// Компьютер без звуковых устройств: играет тон 440 Гц и запоминает последние полсекунды микрофона.
 #[derive(Clone, Default)]
-struct FakeAudio(Arc<Mutex<Heard>>);
+pub struct FakeAudio(pub Arc<Mutex<Heard>>);
 
 #[derive(Default)]
-struct Heard {
-    mic: VecDeque<f32>,
-    captures: i32,
-    outputs: i32,
+pub struct Heard {
+    pub mic: VecDeque<f32>,
+    pub captures: i32,
+    pub outputs: i32,
 }
 
 /// Каждые 10 мс зовёт `f`, пока живо возвращённое значение.
@@ -117,25 +113,25 @@ impl Audio for FakeAudio {
 
 impl Heard {
     /// Частота последних полсекунды по переходам через ноль.
-    fn freq(&self) -> usize {
+    pub fn freq(&self) -> usize {
         self.mic.iter().zip(self.mic.iter().skip(1)).filter(|(a, b)| **a < 0.0 && **b >= 0.0).count() * 2
     }
 }
 
 /// Виртуальная камера, которая запоминает последний кадр.
 #[derive(Clone, Default)]
-struct FakeScreen(Arc<Mutex<Seen>>);
+pub struct FakeScreen(pub Arc<Mutex<Seen>>);
 
 #[derive(Default)]
-struct Seen {
-    frames: u32,
-    size: (usize, usize),
+pub struct Seen {
+    pub frames: u32,
+    pub size: (usize, usize),
     /// Яркость в середине левой и правой половин.
-    luma: (u8, u8),
-    view: View,
-    idle: bool,
-    starting: bool,
-    watched: bool,
+    pub luma: (u8, u8),
+    pub view: View,
+    pub idle: bool,
+    pub starting: bool,
+    pub watched: bool,
 }
 
 impl Screen for FakeScreen {
@@ -159,12 +155,70 @@ impl Screen for FakeScreen {
     }
 }
 
-struct Control {
-    approval: Approval,
-    code: String,
-    windows: usize,
-    cam: bool,
-    echo: bool,
+/// Что ответит человек за компьютером и какие функции доступны.
+pub struct Control {
+    pub approval: Approval,
+    /// Код сверки в последнем вопросе.
+    pub code: String,
+    /// Сколько раз спросили.
+    pub windows: usize,
+    pub cam: bool,
+    pub echo: bool,
+}
+
+/// Сервер OmniTether с поддельными устройствами на свободном порту.
+pub struct Pc {
+    pub server: Arc<Server>,
+    pub port: u16,
+    pub input: Arc<InputModule>,
+    pub sound: Arc<SoundModule>,
+    pub cam: Arc<CamModule>,
+    pub sink: FakeSink,
+    pub audio: FakeAudio,
+    pub screen: FakeScreen,
+    pub control: Arc<Mutex<Control>>,
+}
+
+/// Порт, свободный и для TCP, и для UDP.
+fn free_port() -> u16 {
+    loop {
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        if UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).is_ok() {
+            return port;
+        }
+    }
+}
+
+impl Pc {
+    pub fn start() -> Self {
+        let port = free_port();
+        let (sink, audio, screen) = (FakeSink::default(), FakeAudio::default(), FakeScreen::default());
+        let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true, echo: false }));
+        let input = InputModule::new(sink.clone());
+        let sound = SoundModule::new(audio.clone(), Default::default());
+        let cam = CamModule::new(screen.clone(), CamSettings::default());
+        let host = TestHost { cam: cam.clone(), input: input.clone(), sound: sound.clone(), control: control.clone() };
+        let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), host);
+        server.start().expect("порт занят");
+        Self { server, port, input, sound, cam, sink, audio, screen, control }
+    }
+
+    pub fn control(&self, f: impl FnOnce(&mut Control)) {
+        f(&mut self.control.lock().unwrap());
+    }
+
+    /// Работающая сессия, если она одна.
+    pub fn session(&self) -> Option<Arc<Session>> {
+        let mut all: Vec<_> = self.server.sessions().into_iter().filter(|s| s.is_ready()).collect();
+        if all.len() == 1 { all.pop() } else { None }
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        self.server.stop();
+    }
 }
 
 struct TestHost {
@@ -218,74 +272,5 @@ impl Host for TestHost {
     }
     fn log(&self, text: &str) {
         eprintln!("{text}");
-    }
-}
-
-fn main() {
-    let port = std::env::args().nth(1).and_then(|a| a.parse().ok()).expect("порт первым параметром");
-    let sink = FakeSink::default();
-    let control = Arc::new(Mutex::new(Control { approval: Approval::Yes, code: String::new(), windows: 0, cam: true, echo: false }));
-    let input = InputModule::new(sink.clone());
-    let audio = FakeAudio::default();
-    let sound = SoundModule::new(audio.clone(), Default::default());
-    let screen = FakeScreen::default();
-    let cam = CamModule::new(screen.clone(), CamSettings::default());
-    let host = TestHost { cam: cam.clone(), input: input.clone(), sound: sound.clone(), control: control.clone() };
-    let server = Server::new(Settings::in_memory("test-pc", "ТЕСТ", port), host);
-
-    for line in std::io::stdin().lock().lines() {
-        let line = line.expect("stdin");
-        let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));
-        let mut result = json!({});
-        match cmd {
-            "start" => server.start().expect("порт занят"),
-            "stop" => server.stop(),
-            "approve" => {
-                control.lock().unwrap().approval = match arg {
-                    "yes" => Approval::Yes,
-                    "no" => Approval::No,
-                    _ => Approval::NoAnswer,
-                }
-            }
-            "cam" => {
-                let mut c = control.lock().unwrap();
-                (c.cam, c.echo) = (arg != "off", arg == "echo");
-            }
-            "watch" => screen.0.lock().unwrap().watched = arg == "on",
-            "video" => {
-                let s = screen.0.lock().unwrap();
-                result = json!({"phones": cam.count(), "frames": s.frames, "w": s.size.0, "h": s.size.1, "left": s.luma.0, "right": s.luma.1,
-                    "rot": s.view.rotation, "mirror": s.view.mirror, "fps": s.view.fps, "idle": s.idle, "starting": s.starting});
-            }
-            "qr" => result["key"] = server.settings.begin_pairing(Duration::from_secs(60)).into(),
-            "avail" => server.announce_available(),
-            "request" => server.sessions().iter().for_each(|s| s.request(arg, true)),
-            "state" => {
-                let (r, c) = (sink.0.lock().unwrap(), control.lock().unwrap());
-                let sessions: Vec<Value> = server
-                    .sessions()
-                    .iter()
-                    .filter(|s| s.is_ready())
-                    .map(|s| {
-                        let p = s.phone();
-                        json!({"id": s.device_id(), "fg": p.foreground, "input": p.is_on("input"), "mic": p.is_on("mic"), "camHidden": p.is_hidden("cam"), "ask": s.ask_text("mic")})
-                    })
-                    .collect();
-                result = json!({"x": r.x, "y": r.y, "held": r.held, "typed": String::from_utf16_lossy(&r.typed), "inputs": input.count(),
-                    "code": c.code, "windows": c.windows, "sessions": sessions});
-            }
-            "sound" => {
-                let h = audio.0.lock().unwrap();
-                let peak = h.mic.iter().fold(0f32, |m, v| m.max(v.abs()));
-                result = json!({"phones": sound.count(), "captures": h.captures, "outputs": h.outputs, "freq": h.freq(), "peak": peak});
-            }
-            // взаимное чтение файла настроек: C# записал, Rust прочитал и дописал
-            "settings" => {
-                let s = Settings::load(Path::new(arg));
-                result = json!({"token": s.token_of("cs"), "id": s.server_id(), "added": s.trust("rust", "Телефон 2")});
-            }
-            _ => panic!("неизвестная команда {cmd}"),
-        }
-        println!("{result}");
     }
 }

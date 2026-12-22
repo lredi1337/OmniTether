@@ -1,4 +1,4 @@
-﻿# Сборка нативных DLL: виртуальная камера (x64 и x86) и декодер (x64).
+﻿# Сборка виртуальной камеры (x64 и x86).
 # Нужны Visual Studio Build Tools с компонентом «Разработка классических приложений на C++».
 # Запуск: powershell -ExecutionPolicy Bypass -File native\build.ps1
 $ErrorActionPreference = 'Stop'
@@ -24,5 +24,4 @@ function Build([string]$arch, [string]$name, [string]$src, [string]$def) {
 
 Build 'x64' 'CamTetherCam' "$root\cam\cam.cpp" "$root\cam\cam.def"
 Build 'x86' 'CamTetherCam' "$root\cam\cam.cpp" "$root\cam\cam.def"
-Build 'x64' 'CamTetherCodec' "$root\codec\codec.cpp" $null
 Get-ChildItem $out -Recurse -Filter *.dll | ForEach-Object { '{0}  {1:N0} байт' -f $_.FullName, $_.Length }
