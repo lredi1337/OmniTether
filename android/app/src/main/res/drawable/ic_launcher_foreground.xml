@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- знак OmniTether: кольцо и точка, в безопасной зоне адаптивной иконки (круг 66dp) -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6" android:fillColor="#00000000"
+        android:pathData="M54,35a19,19 0 1 0 0.01,0z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M54,47a7,7 0 1 0 0.01,0z"/>
+</vector>

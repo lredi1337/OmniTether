@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>OmniTether</AssemblyName>
+    <RootNamespace>OmniTether</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- DPI задаём манифестом: это WPF, SetHighDpiMode из WinForms здесь не работает -->
+    <!-- CS0169/CS0414: в модулях остались поля и методы отдельных программ (трей, брандмауэр), которые OmniTether делает сам -->
+    <NoWarn>$(NoWarn);WFAC010;CS0169;CS0414;IDE0051</NoWarn>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>0.4.0</Version>
+    <Product>OmniTether</Product>
+    <Description>OmniTether — звук, камера, мышь и клавиатура телефона для ПК</Description>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+    <!-- в готовый файл не попадают пути компьютера, на котором его собрали -->
+    <PathMap>$([System.IO.Path]::GetFullPath("$(MSBuildThisFileDirectory)..\.."))=/omnitether</PathMap>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="NAudio.Core" Version="2.2.1" />
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+  <!-- Нативные DLL камеры (native\build.ps1) вшиты в exe и распаковываются в %LOCALAPPDATA%\CamTether при запуске -->
+  <ItemGroup>
+    <Resource Include="app.ico" />
+    <EmbeddedResource Include="..\..\native\bin\x64\CamTetherCodec.dll" LogicalName="native.x64.CamTetherCodec.dll" />
+    <EmbeddedResource Include="..\..\native\bin\x64\CamTetherCam.dll" LogicalName="native.x64.CamTetherCam.dll" />
+    <EmbeddedResource Include="..\..\native\bin\x86\CamTetherCam.dll" LogicalName="native.x86.CamTetherCam.dll" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,52 @@
+name: Что-то не работает
+description: Сообщить об ошибке
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что происходит
+      description: Что вы сделали, что ожидали и что получилось.
+    validations:
+      required: true
+  - type: dropdown
+    id: feature
+    attributes:
+      label: Какая функция
+      multiple: true
+      options: [Подключение, Динамик, Микрофон, Камера, Мышь и клавиатура, Другое]
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Телефон и версия Android
+      placeholder: Samsung Galaxy S23, Android 16
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Версия Windows
+      placeholder: Windows 11
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия OmniTether
+      description: Написана внизу слева в окне на компьютере.
+      placeholder: 0.4.0
+    validations:
+      required: true
+  - type: dropdown
+    id: link
+    attributes:
+      label: Как подключён телефон
+      options: [Wi-Fi, USB-модем, Отладка по USB, Не подключается]
+  - type: textarea
+    id: log
+    attributes:
+      label: Журнал
+      description: Вкладка «Журнал» на компьютере. Перед отправкой уберите то, чем не хотите делиться, — там есть имя телефона и адреса в вашей сети.
+      render: text

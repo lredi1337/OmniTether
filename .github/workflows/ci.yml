@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      # DLL камеры и кодека вшиваются в exe, поэтому собираются первыми
+      - name: Камера и кодек
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File native\build.ps1
+      - name: Сборка
+        run: dotnet build pc\OmniTether.sln -c Release
+      # на серверах GitHub нет звуковых устройств
+      - name: Самопроверка
+        run: dotnet run --project pc\OmniTether.Tests -c Release -- --no-audio
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Тесты и отладочная сборка
+        working-directory: android
+        run: ./gradlew testDebugUnitTest assembleDebug --console=plain

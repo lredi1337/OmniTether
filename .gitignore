@@ -1,0 +1,33 @@
+# .NET
+pc/**/bin/
+pc/**/obj/
+pc/publish/
+out/
+*_wpftmp.csproj
+*.user
+.vs/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/.kotlin/
+*.iml
+
+# ключи подписи
+*.jks
+*.keystore
+keystore.properties
+
+# готовые файлы
+*.apk
+dist/
+
+# нативные библиотеки (собираются native/build.ps1)
+native/bin/
+native/obj/
+
+# прочее
+.shots/
